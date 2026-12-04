@@ -20,7 +20,7 @@ def show_help():
   search youtube for <query>
   search spotify for <query>
   search github for <query>
-  search <query>
+  search <query> (default is google)
 
 [ FILE MANAGEMENT ]
   list files in <folder>
