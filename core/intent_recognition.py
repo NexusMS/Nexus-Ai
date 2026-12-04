@@ -262,6 +262,12 @@ def detect_system_control_intent(user_input):
     if re.search(r"\b(?:put\s+(?:the\s+|my\s+)?(?:pc|computer|laptop|system)\s+to\s+sleep|sleep\s+(?:pc|computer|laptop)|go\s+to\s+sleep)\b", text) or text == "sleep":
         return {"intent": "system_control", "target": "sleep_pc"}
 
+    if re.search(r"\b(?:restart|reboot)\s+(?:the\s+|my\s+)?(?:pc|computer|laptop|system)\b", text) or text in ("restart", "reboot"):
+        return {"intent": "system_control", "target": "restart_pc"}
+
+    if re.search(r"\b(?:shut\s*down|turn\s+off|power\s+off)\s+(?:the\s+|my\s+)?(?:pc|computer|laptop|system)\b", text) or text in ("shutdown", "shut down"):
+        return {"intent": "system_control", "target": "shutdown_pc"}
+
     return None
 
 
@@ -506,15 +512,16 @@ Classify the user's request using ONLY these intents:
    "Search how to bake bread" -> {{"intent": "web_search", "engine": "google", "target": "how to bake bread"}}
 
 6. system_control
-   User wants the current date/time OR to control Windows volume, lock the PC, or put the PC to sleep.
+   User wants the current date/time OR to control Windows volume, lock the PC, sleep, restart, or shut down.
    Set "target" to one of:
-   show_time, show_date, show_datetime, show_volume, set_volume, volume_up, volume_down, mute_volume, unmute_volume, lock_pc, sleep_pc
+   show_time, show_date, show_datetime, show_volume, set_volume, volume_up, volume_down, mute_volume, unmute_volume, lock_pc, sleep_pc, restart_pc, shutdown_pc
    - If target is "set_volume", also include "level" (integer 0 to 100).
 
    Examples:
    "Turn my volume to 50%" -> {{"intent": "system_control", "target": "set_volume", "level": 50}}
    "Mute the volume" -> {{"intent": "system_control", "target": "mute_volume"}}
    "Lock my laptop" -> {{"intent": "system_control", "target": "lock_pc"}}
+   "Close everything and shut down my PC" -> {{"intent": "system_control", "target": "shutdown_pc"}}
 
 7. unknown
    Request is unclear or doesn't fit the categories.
@@ -675,7 +682,9 @@ User request:
                 "mute_volume",
                 "unmute_volume",
                 "lock_pc",
-                "sleep_pc"
+                "sleep_pc",
+                "restart_pc",
+                "shutdown_pc"
             }
 
             if target not in allowed_controls:

@@ -27,7 +27,8 @@ def show_help():
   volume / volume up / volume down
   set volume to <0-100>% (e.g. turn my volume to 50%)
   mute / unmute
-  lock pc / sleep pc (default is google)
+  lock pc / sleep pc
+  restart pc / shutdown pc (closes running apps first) (default is google)
 
 [ FILE MANAGEMENT ]
   list files in <folder>

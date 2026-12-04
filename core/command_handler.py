@@ -19,7 +19,9 @@ from automation.system_controls import (
     mute_volume,
     unmute_volume,
     lock_pc,
-    sleep_pc
+    sleep_pc,
+    restart_pc,
+    shutdown_pc
 )
 
 from automation.general_actions import (
@@ -74,7 +76,12 @@ commands = {
     "lock": lock_pc,
     "lock pc": lock_pc,
     "sleep": sleep_pc,
-    "sleep pc": sleep_pc
+    "sleep pc": sleep_pc,
+    "restart": restart_pc,
+    "restart pc": restart_pc,
+    "shutdown": shutdown_pc,
+    "shut down": shutdown_pc,
+    "shutdown pc": shutdown_pc
 }
 
 
@@ -507,7 +514,9 @@ def process_command(command):
             "mute_volume": mute_volume,
             "unmute_volume": unmute_volume,
             "lock_pc": lock_pc,
-            "sleep_pc": sleep_pc
+            "sleep_pc": sleep_pc,
+            "restart_pc": restart_pc,
+            "shutdown_pc": shutdown_pc
         }
 
         if target == "set_volume":

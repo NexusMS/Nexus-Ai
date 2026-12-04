@@ -1,5 +1,9 @@
 import ctypes
+import os
+import subprocess
+import time
 from datetime import datetime
+import psutil
 
 
 # Windows Virtual Key codes (used as fallback if comtypes is unavailable)
@@ -193,3 +197,114 @@ def sleep_pc():
         ctypes.windll.powrprof.SetSuspendState(0, 1, 0)
     except Exception as error:
         print(f"Nexus: Couldn't put your PC to sleep: {error}")
+
+
+# Windows system/shell processes that must NEVER be terminated before shutdown/restart
+PROTECTED_PROCESS_NAMES = {
+    "explorer.exe", "dwm.exe", "csrss.exe", "wininit.exe", "winlogon.exe",
+    "services.exe", "lsass.exe", "smss.exe", "svchost.exe", "conhost.exe",
+    "applicationframehost.exe", "textinputhost.exe", "shellexperiencehost.exe",
+    "startmenuexperiencehost.exe", "searchhost.exe", "systemsettings.exe"
+}
+
+
+def _get_protected_pids():
+    """Returns PIDs for Nexus itself and its parent terminal/IDE chain so Nexus stays alive to run shutdown."""
+    protected = {os.getpid()}
+    try:
+        current = psutil.Process(os.getpid())
+        for parent in current.parents():
+            protected.add(parent.pid)
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        pass
+    return protected
+
+
+def close_all_apps():
+    """Closes running visible user applications cleanly before restarting or shutting down."""
+    user32 = ctypes.windll.user32
+    WM_CLOSE = 0x0010
+
+    protected_pids = _get_protected_pids()
+    window_handles = []
+    target_pids = set()
+
+    enum_proc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+    def _collect_window(hwnd, _lparam):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+
+        pid = ctypes.c_ulong()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not pid.value or pid.value in protected_pids:
+            return True
+
+        try:
+            proc_name = psutil.Process(pid.value).name().lower()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            return True
+
+        if proc_name in PROTECTED_PROCESS_NAMES:
+            return True
+
+        window_handles.append(hwnd)
+        target_pids.add(pid.value)
+        return True
+
+    user32.EnumWindows(enum_proc(_collect_window), 0)
+
+    if not window_handles:
+        print("Nexus: No open user apps to close.")
+        return
+
+    print(f"Nexus: Closing {len(target_pids)} running app(s)...")
+
+    # Ask windows to close gracefully first
+    for hwnd in window_handles:
+        user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+
+    time.sleep(1.5)
+
+    # Terminate any user apps from that list that are still running
+    for pid in target_pids:
+        try:
+            proc = psutil.Process(pid)
+            if proc.is_running():
+                proc.terminate()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+
+
+def restart_pc():
+    print("Nexus: Are you sure you want to close all apps and RESTART your PC?")
+    confirmation = input("Confirm (yes/no): ").lower().strip()
+
+    if confirmation != "yes":
+        print("Nexus: Restart cancelled.")
+        return
+
+    close_all_apps()
+
+    try:
+        print("Nexus: Restarting your PC...")
+        subprocess.run(["shutdown", "/r", "/f", "/t", "0"], check=False)
+    except Exception as error:
+        print(f"Nexus: Couldn't restart your PC: {error}")
+
+
+def shutdown_pc():
+    print("Nexus: Are you sure you want to close all apps and SHUT DOWN your PC?")
+    confirmation = input("Confirm (yes/no): ").lower().strip()
+
+    if confirmation != "yes":
+        print("Nexus: Shutdown cancelled.")
+        return
+
+    close_all_apps()
+
+    try:
+        print("Nexus: Shutting down your PC...")
+        subprocess.run(["shutdown", "/s", "/f", "/t", "0"], check=False)
+    except Exception as error:
+        print(f"Nexus: Couldn't shut down your PC: {error}")
