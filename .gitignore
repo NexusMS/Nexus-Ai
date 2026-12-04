@@ -15,3 +15,7 @@ env/
 # Logs and temporary files
 *.log
 temp/
+
+#test files
+test.py
+test\
