@@ -141,10 +141,16 @@ def get_storage_info():
 
     drives = {}
 
-    for drive in ["C:\\", "D:\\"]:
+    # Detect all mounted drives automatically instead of hardcoding C:\ and D:\
+    for partition in psutil.disk_partitions(all=False):
 
-        if os.path.exists(drive):
+        drive = partition.mountpoint
 
+        # Skip drives with no filesystem (such as an empty CD/DVD drive)
+        if not partition.fstype:
+            continue
+
+        try:
             total, used, free = shutil.disk_usage(drive)
 
             drives[drive] = {
@@ -152,6 +158,10 @@ def get_storage_info():
                 "used_gb": round(used / (1024 ** 3), 2),
                 "free_gb": round(free / (1024 ** 3), 2)
             }
+
+        except (PermissionError, OSError):
+            # Ignore drives that are disconnected or not ready
+            continue
 
     return drives
 

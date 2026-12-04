@@ -76,6 +76,11 @@ def create_file(file_path):
             print("Nexus: This file already exists.")
             return
 
+        # Create missing parent folders automatically if a nested path was given
+        parent_folder = os.path.dirname(file_path)
+        if parent_folder:
+            os.makedirs(parent_folder, exist_ok=True)
+
         with open(file_path, "x", encoding="utf-8"):
             pass
 
@@ -165,9 +170,10 @@ def delete_file(file_path):
             print("Nexus: File doesn't exist.")
             return
 
-        filename = os.path.basename(file_path)
+        # Show full path so duplicate filenames in different folders aren't confused
+        full_path = os.path.abspath(file_path)
 
-        print(f"Nexus: Are you sure you want to delete {filename}?")
+        print(f"Nexus: Are you sure you want to delete {full_path}?")
 
         confirmation = input("Confirm (yes/no): ").lower().strip()
 

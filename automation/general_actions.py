@@ -25,7 +25,10 @@ def show_help():
 
 [ SYSTEM INFORMATION ]
   full system info
-  processor info
+  processor info / cpu info
+  ram info / memory info
+  battery info
+  running processes / process info
   storage info
   os info
   python info

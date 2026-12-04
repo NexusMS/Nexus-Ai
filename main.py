@@ -16,13 +16,16 @@ def start_nexus():
     print("======================")
 
 
-start_nexus()
+# Only start the assistant loop when main.py is run directly (not when imported)
+if __name__ == "__main__":
 
-while True:
+    start_nexus()
 
-    command = input("You: ").strip()
+    while True:
 
-    if process_command(command) == False:
-        break
+        command = input("You: ").strip()
 
-print("Nexus has stopped.")
+        if process_command(command) == False:
+            break
+
+    print("Nexus has stopped.")
