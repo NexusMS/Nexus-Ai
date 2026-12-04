@@ -19,9 +19,17 @@ def show_help():
   list files in <folder>
   create folder <path>
   create file <path>
+  read file <path>
+  write file <path> with <text>
+  append to <path> with <text>
+  rename <path> to <new_name>
+  file info <path> / folder info <path>
+  open file <path> / open folder <path>
   find file <name> in <folder>
   move file <source> to <destination>
+  move folder <source> to <destination>
   delete file <path>
+  delete folder <path>
 
 [ SYSTEM INFORMATION ]
   full system info

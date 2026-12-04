@@ -1,6 +1,7 @@
 
 # Nexus - Command Handler
 
+import os
 from ai.llm import ask_ai
 from core.command_parser import normalize_command
 from core.intent_recognition import recognize_intent
@@ -29,9 +30,15 @@ from automation.file_manager import (
     list_files,
     create_folder,
     create_file,
+    read_file,
+    write_file,
+    rename_item,
     find_file,
     move_file,
-    delete_file
+    delete_file,
+    delete_folder,
+    file_info,
+    open_path
 )
 
 
@@ -96,7 +103,13 @@ file_commands = {
     "list files in ": list_files,
     "create folder ": create_folder,
     "create file ": create_file,
-    "delete file ": delete_file
+    "read file ": read_file,
+    "delete file ": delete_file,
+    "delete folder ": delete_folder,
+    "file info ": file_info,
+    "folder info ": file_info,
+    "open file ": open_path,
+    "open folder ": open_path
 }
 
 
@@ -246,31 +259,77 @@ def process_command(command):
 
         return True
 
-    # Move file
+    # Move file or folder
 
-    if command_lower.startswith("move file "):
+    for move_prefix in ("move file ", "move folder "):
+        if command_lower.startswith(move_prefix):
 
-        arguments = command[len("move file "):]
+            arguments = command[len(move_prefix):]
 
+            separator = arguments.lower().find(" to ")
+
+            if separator == -1:
+                print(f"Nexus: Use: {move_prefix}<source> to <destination folder>")
+
+            else:
+                source_path = arguments[:separator].strip()
+                destination_folder = arguments[separator + 4:].strip()
+
+                if source_path and destination_folder:
+                    move_file(source_path, destination_folder)
+                else:
+                    print("Nexus: Please provide both paths.")
+
+            return True
+
+    # Write or append to a file: write file <path> with <text> / append to <path> with <text>
+
+    for prefix, append_mode in (("write file ", False), ("append to ", True)):
+        if command_lower.startswith(prefix):
+            arguments = command[len(prefix):]
+            separator = arguments.lower().find(" with ")
+
+            if separator == -1:
+                usage = "append to <path> with <text>" if append_mode else "write file <path> with <text>"
+                print(f"Nexus: Use: {usage}")
+            else:
+                file_path = arguments[:separator].strip()
+                content = arguments[separator + 6:]
+                if file_path and content:
+                    write_file(file_path, content, append=append_mode)
+                else:
+                    print("Nexus: Please provide both a file path and content.")
+
+            return True
+
+    # Rename file or folder
+
+    if command_lower.startswith("rename "):
+
+        arguments = command[len("rename "):]
         separator = arguments.lower().find(" to ")
 
         if separator == -1:
-            print("Nexus: Use: move file <source> to <destination folder>")
-
+            print("Nexus: Use: rename <path> to <new_name>")
         else:
-            source_path = arguments[:separator].strip()
-            destination_folder = arguments[separator + 4:].strip()
-
-            if source_path and destination_folder:
-                move_file(source_path, destination_folder)
+            old_path = arguments[:separator].strip()
+            new_name = arguments[separator + 4:].strip()
+            if old_path and new_name:
+                rename_item(old_path, new_name)
             else:
-                print("Nexus: Please provide both paths.")
+                print("Nexus: Please provide both the current path and the new name.")
 
         return True
 
-    # Application and website launching
+    # Application, website, or direct file/folder path launching
 
     if normalized.startswith(launch_commands):
+
+        # If the user typed an existing file/folder path (e.g. "open D:\Nexus\main.py"), open it directly
+        raw_target = command.split(" ", 1)[1].strip() if " " in command else ""
+        if raw_target and os.path.exists(raw_target):
+            open_path(raw_target)
+            return True
 
         app_name = normalized.split(" ", 1)[1].strip()
         resolved_name = aliases.get(app_name, app_name)
@@ -315,12 +374,17 @@ def process_command(command):
 
         action = result.get("action")
         destination = result.get("destination", "")
+        content = result.get("content", "")
 
         single_path_actions = {
             "list_files": list_files,
             "create_folder": create_folder,
             "create_file": create_file,
-            "delete_file": delete_file
+            "read_file": read_file,
+            "delete_file": delete_file,
+            "delete_folder": delete_folder,
+            "file_info": file_info,
+            "open_path": open_path
         }
 
         if action in single_path_actions:
@@ -328,6 +392,18 @@ def process_command(command):
                 single_path_actions[action](target.strip())
             else:
                 print("Nexus: Please provide a valid path for that file action.")
+
+        elif action in ("write_file", "append_file"):
+            if isinstance(target, str) and target.strip() and isinstance(content, str) and content:
+                write_file(target.strip(), content, append=(action == "append_file"))
+            else:
+                print("Nexus: Please specify both the file path and the text to write.")
+
+        elif action == "rename_item":
+            if isinstance(target, str) and target.strip() and isinstance(destination, str) and destination.strip():
+                rename_item(target.strip(), destination.strip())
+            else:
+                print("Nexus: Please specify both the current path and the new name.")
 
         elif action == "find_file":
             if isinstance(target, str) and target.strip() and isinstance(destination, str) and destination.strip():

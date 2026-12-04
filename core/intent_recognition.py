@@ -117,11 +117,11 @@ def extract_json_object(text):
 
 # Matches natural-language file/folder operations so they aren't hijacked by PC hardware keywords
 FILE_REQUEST_PATTERN = re.compile(
-    r"\b(?:create|make|new|delete|remove|move|find|list)\s+"
+    r"\b(?:create|make|new|delete|remove|move|rename|find|list|read|view|write|append|open|inspect)\s+"
     r"(?:(?:a|an|the|my)\s+)?"
     r"(?:[\w.-]+\s+)?(?:file|files|folder|folders|directory|directories)\b"
     r"|"
-    r"\b(?:create|make|delete|remove|move|find|list)\s+[^\s]+\.[a-z0-9]{1,5}\b"
+    r"\b(?:create|make|delete|remove|move|rename|find|list|read|view|write|append|open)\s+[^\s]+\.[a-z0-9]{1,5}\b"
 )
 
 
@@ -337,13 +337,17 @@ Classify the user's request using ONLY these intents:
 
 4. file_action
    User wants to perform a file or folder operation on their PC (NOT a general question about files).
-   Set "action" to one of: list_files, create_folder, create_file, find_file, move_file, delete_file
-   - For list_files, create_folder, create_file, delete_file: put the path in "target".
+   Set "action" to one of: list_files, create_folder, create_file, read_file, write_file, append_file, rename_item, find_file, move_file, delete_file, delete_folder, file_info, open_path
+   - For list_files, create_folder, create_file, read_file, delete_file, delete_folder, file_info, open_path: put the path in "target".
+   - For write_file, append_file: put the file path in "target" and the text to write in "content".
+   - For rename_item: put the current path in "target" and the new name in "destination".
    - For find_file: put the filename to search in "target" and the folder to search in "destination".
-   - For move_file: put the source file path in "target" and the destination folder in "destination".
+   - For move_file (works for both files and folders): put the source path in "target" and the destination folder in "destination".
 
    Examples:
    "Make a folder named notes in D:\\Work" -> {{"intent": "file_action", "action": "create_folder", "target": "D:\\Work\\notes"}}
+   "Read D:\\Work\\notes.txt" -> {{"intent": "file_action", "action": "read_file", "target": "D:\\Work\\notes.txt"}}
+   "Write hello world to D:\\Work\\notes.txt" -> {{"intent": "file_action", "action": "write_file", "target": "D:\\Work\\notes.txt", "content": "hello world"}}
    "Find resume.pdf inside D:\\Docs" -> {{"intent": "file_action", "action": "find_file", "target": "resume.pdf", "destination": "D:\\Docs"}}
 
 5. unknown
@@ -436,9 +440,16 @@ User request:
                 "list_files",
                 "create_folder",
                 "create_file",
+                "read_file",
+                "write_file",
+                "append_file",
+                "rename_item",
                 "find_file",
                 "move_file",
-                "delete_file"
+                "delete_file",
+                "delete_folder",
+                "file_info",
+                "open_path"
             }
 
             action = result.get("action")
@@ -453,11 +464,16 @@ User request:
             if not isinstance(destination, str):
                 destination = ""
 
+            content = result.get("content", "")
+            if not isinstance(content, str):
+                content = ""
+
             return {
                 "intent": "file_action",
                 "action": action,
                 "target": raw_target,
-                "destination": destination.strip()
+                "destination": destination.strip(),
+                "content": content
             }
 
         # APPLICATION VALIDATION
