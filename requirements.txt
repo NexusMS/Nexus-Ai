@@ -1,0 +1,10 @@
+# Nexus AI - Python Dependencies
+# Install with: pip install -r requirements.txt
+#
+# System requirements:
+# - Windows OS with Python 3.10+
+# - Ollama running locally at http://localhost:11434
+# - Ollama model pulled: ollama pull qwen2.5:1.5b
+
+# System monitoring (CPU, RAM, battery, processes, storage drives)
+psutil>=5.9.0

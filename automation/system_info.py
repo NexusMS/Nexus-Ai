@@ -46,7 +46,17 @@ def get_cpu_info():
 def get_ram_info():
 
     memory = psutil.virtual_memory()
-    swap = psutil.swap_memory()
+
+    # Swap memory uses Windows performance counters, which may be disabled or restricted
+    try:
+        swap = psutil.swap_memory()
+        swap_total = round(swap.total / (1024 ** 3), 2)
+        swap_used = round(swap.used / (1024 ** 3), 2)
+        swap_percent = swap.percent
+    except (RuntimeError, OSError):
+        swap_total = None
+        swap_used = None
+        swap_percent = None
 
     return {
         "total_ram_gb": round(memory.total / (1024 ** 3), 2),
@@ -54,9 +64,9 @@ def get_ram_info():
         "available_ram_gb": round(memory.available / (1024 ** 3), 2),
         "memory_usage_percent": memory.percent,
         "free_ram_gb": round(memory.free / (1024 ** 3), 2),
-        "swap_total_gb": round(swap.total / (1024 ** 3), 2),
-        "swap_used_gb": round(swap.used / (1024 ** 3), 2),
-        "swap_usage_percent": swap.percent
+        "swap_total_gb": swap_total,
+        "swap_used_gb": swap_used,
+        "swap_usage_percent": swap_percent
     }
 
 

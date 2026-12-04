@@ -5,7 +5,7 @@ from ai.llm import ask_ai
 from core.command_parser import normalize_command
 from core.intent_recognition import recognize_intent
 
-from automation.app_launcher import open_app
+from automation.app_launcher import open_app, apps, websites, aliases
 
 from automation.general_actions import (
     say_hello,
@@ -273,13 +273,12 @@ def process_command(command):
     if normalized.startswith(launch_commands):
 
         app_name = normalized.split(" ", 1)[1].strip()
+        resolved_name = aliases.get(app_name, app_name)
 
-        if app_name:
+        # Launch immediately for known apps/websites; let indirect phrases (e.g. "open my email") fall through to AI
+        if resolved_name in apps or resolved_name in websites:
             open_app(app_name)
-        else:
-            print("Nexus: Please specify an application or website.")
-
-        return True
+            return True
 
     # ==============================
     # AI FALLBACK
@@ -299,7 +298,7 @@ def process_command(command):
     if intent == "open_app":
 
         if isinstance(target, str) and target.strip():
-            print("Nexus: Opening", target)
+            # open_app() already prints the launch/open status message
             open_app(target)
         else:
             print("Nexus: Please specify an application.")
@@ -311,6 +310,39 @@ def process_command(command):
             return True
 
         analyze_system_info(command, target.lower().strip())
+
+    elif intent == "file_action":
+
+        action = result.get("action")
+        destination = result.get("destination", "")
+
+        single_path_actions = {
+            "list_files": list_files,
+            "create_folder": create_folder,
+            "create_file": create_file,
+            "delete_file": delete_file
+        }
+
+        if action in single_path_actions:
+            if isinstance(target, str) and target.strip():
+                single_path_actions[action](target.strip())
+            else:
+                print("Nexus: Please provide a valid path for that file action.")
+
+        elif action == "find_file":
+            if isinstance(target, str) and target.strip() and isinstance(destination, str) and destination.strip():
+                find_file(target.strip(), destination.strip())
+            else:
+                print("Nexus: Please specify both the file name and the folder to search.")
+
+        elif action == "move_file":
+            if isinstance(target, str) and target.strip() and isinstance(destination, str) and destination.strip():
+                move_file(target.strip(), destination.strip())
+            else:
+                print("Nexus: Please specify both the source file and the destination folder.")
+
+        else:
+            print("Nexus: Unsupported file action.")
 
     elif intent == "general_question":
 
