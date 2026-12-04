@@ -30,11 +30,12 @@ def show_help():
   lock pc / sleep pc
   restart pc / shutdown pc (closes running apps first)
 
-[ SCREENSHOT, TIMER & STOPWATCH ]
+[ SCREENSHOT, TIMER, STOPWATCH & WEATHER ]
   click ss / take screenshot (saves to Pictures\Screenshots)
   click ss and copy / take screenshot and copy
   start timer for <duration> (opens live timer window)
-  start stopwatch / stopwatch (opens live stopwatch window) (default is google)
+  start stopwatch / stopwatch (opens live stopwatch window)
+  weather / weather in <city> (default is google)
 
 [ FILE MANAGEMENT ]
   list files in <folder>
@@ -49,6 +50,8 @@ def show_help():
   find file <name> in <folder>
   move file <source> to <destination>
   move folder <source> to <destination>
+  copy file <source> to <destination>
+  copy folder <source> to <destination>
   delete file <path>
   delete folder <path>
 
@@ -59,6 +62,7 @@ def show_help():
   battery info
   running processes / process info
   storage info
+  network info / wifi info / ip info / check internet
   os info
   python info
 

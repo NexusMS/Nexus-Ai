@@ -1,8 +1,12 @@
 
+import json
+import os
 import platform
 import shutil
-import os
+import socket
+import subprocess
 import sys
+import urllib.request
 import psutil
 
 
@@ -177,6 +181,75 @@ def get_storage_info():
 
 
 # ==============================
+# NETWORK, WI-FI & IP INFORMATION
+# ==============================
+
+def _get_wifi_details():
+    """Reads connected Wi-Fi SSID and signal strength on Windows via netsh."""
+    try:
+        output = subprocess.check_output(
+            ["netsh", "wlan", "show", "interfaces"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=5
+        )
+    except Exception:
+        return {"connected": False, "details": "Unavailable"}
+
+    wifi = {}
+    for line in output.splitlines():
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        key = key.strip().lower()
+        value = value.strip()
+        if key == "state":
+            wifi["state"] = value
+        elif key == "ssid" and value:
+            wifi["ssid"] = value
+        elif key == "signal":
+            wifi["signal"] = value
+        elif key == "radio type":
+            wifi["radio_type"] = value
+
+    if not wifi:
+        return {"connected": False, "details": "No active Wi-Fi interface"}
+    return wifi
+
+
+def get_network_info():
+    """Collects hostname, active local IPv4 addresses, Wi-Fi status, and public IP."""
+    local_ips = {}
+    addrs = psutil.net_if_addrs()
+    stats = psutil.net_if_stats()
+
+    for iface, iface_addrs in addrs.items():
+        if iface in stats and not stats[iface].isup:
+            continue
+        for addr in iface_addrs:
+            if addr.family == socket.AF_INET and not addr.address.startswith("127."):
+                local_ips[iface] = addr.address
+
+    public_ip = "Offline or unreachable"
+    internet_connected = False
+    try:
+        with urllib.request.urlopen("https://api.ipify.org?format=json", timeout=3) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            public_ip = data.get("ip", "Unknown")
+            internet_connected = True
+    except Exception:
+        pass
+
+    return {
+        "hostname": socket.gethostname(),
+        "internet_connected": internet_connected,
+        "public_ip": public_ip,
+        "local_ips": local_ips if local_ips else "No active network IP",
+        "wifi": _get_wifi_details()
+    }
+
+
+# ==============================
 # MAIN INFORMATION COLLECTOR
 # ==============================
 
@@ -196,6 +269,9 @@ def get_system_info(section=None):
 
     if section == "storage":
         return get_storage_info()
+
+    if section in ("network", "wifi", "ip"):
+        return get_network_info()
 
     if section == "os":
         return {
@@ -218,6 +294,7 @@ def get_system_info(section=None):
             "battery": get_battery_info(),
             "processes": get_process_info(),
             "storage": get_storage_info(),
+            "network": get_network_info(),
             "os": get_system_info("os"),
             "python": get_system_info("python")
         }
@@ -312,6 +389,10 @@ def show_python_info():
 
 def show_storage_info():
     print(format_info("Storage Information", get_storage_info()))
+
+
+def show_network_info():
+    print(format_info("Network & Wi-Fi Information", get_network_info()))
 
 
 def show_full_system_info():

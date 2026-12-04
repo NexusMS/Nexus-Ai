@@ -275,6 +275,50 @@ def move_file(source_path, destination_folder):
     except OSError as error:
         print(f"Nexus: Something went wrong: {error}")
 
+
+# Copies any file or folder into a destination folder (without deleting the original)
+def copy_item(source_path, destination_folder):
+
+    try:
+        clean_source = os.path.normpath(source_path)
+
+        if not os.path.exists(clean_source):
+            print("Nexus: Source file or folder doesn't exist.")
+            return
+
+        if not os.path.isdir(destination_folder):
+            print("Nexus: Destination folder doesn't exist.")
+            return
+
+        destination_path = os.path.join(
+            destination_folder,
+            os.path.basename(clean_source)
+        )
+
+        if os.path.exists(destination_path):
+            print("Nexus: An item with that name already exists there.")
+            return
+
+        # Prevent infinite recursion when copying a folder inside itself
+        abs_src = os.path.abspath(clean_source)
+        abs_dst = os.path.abspath(destination_path)
+        if os.path.isdir(abs_src) and (abs_dst == abs_src or abs_dst.startswith(abs_src + os.sep)):
+            print("Nexus: Cannot copy a folder inside itself.")
+            return
+
+        if os.path.isdir(clean_source):
+            shutil.copytree(clean_source, destination_path)
+            print("Nexus: Folder copied successfully.")
+        else:
+            shutil.copy2(clean_source, destination_path)
+            print("Nexus: File copied successfully.")
+
+    except PermissionError:
+        print("Nexus: I don't have permission to copy this item.")
+
+    except OSError as error:
+        print(f"Nexus: Something went wrong: {error}")
+
 def delete_file(file_path):
 
     try:

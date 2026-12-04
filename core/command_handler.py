@@ -28,6 +28,7 @@ from automation.utilities import (
     start_timer,
     start_stopwatch
 )
+from automation.weather import show_weather
 
 from automation.general_actions import (
     say_hello,
@@ -44,6 +45,7 @@ from automation.system_info import (
     show_os_info,
     show_python_info,
     show_storage_info,
+    show_network_info,
     show_full_system_info
 )
 
@@ -56,6 +58,7 @@ from automation.file_manager import (
     rename_item,
     find_file,
     move_file,
+    copy_item,
     delete_file,
     delete_folder,
     file_info,
@@ -93,7 +96,8 @@ commands = {
     "click ss and copy": lambda: take_screenshot(True),
     "take screenshot and copy": lambda: take_screenshot(True),
     "start stopwatch": start_stopwatch,
-    "stopwatch": start_stopwatch
+    "stopwatch": start_stopwatch,
+    "weather": show_weather
 }
 
 
@@ -117,6 +121,10 @@ system_commands = {
     "process info": show_process_info,
 
     "storage info": show_storage_info,
+    "network info": show_network_info,
+    "wifi info": show_network_info,
+    "ip info": show_network_info,
+    "check internet": show_network_info,
     "os info": show_os_info,
     "python info": show_python_info
 }
@@ -134,6 +142,9 @@ valid_system_sections = {
     "processes",
     "running_processes",
     "storage",
+    "network",
+    "wifi",
+    "ip",
     "os",
     "python",
     "full"
@@ -327,6 +338,32 @@ def process_command(command):
 
             return True
 
+    # Copy file or folder
+
+    for copy_prefix in ("copy file ", "copy folder "):
+        if command_lower.startswith(copy_prefix):
+            arguments = command[len(copy_prefix):]
+            separator = arguments.lower().find(" to ")
+
+            if separator == -1:
+                print(f"Nexus: Use: {copy_prefix}<source> to <destination folder>")
+            else:
+                source_path = arguments[:separator].strip()
+                destination_folder = arguments[separator + 4:].strip()
+                if source_path and destination_folder:
+                    copy_item(source_path, destination_folder)
+                else:
+                    print("Nexus: Please provide both paths.")
+
+            return True
+
+    # Weather command (weather in <city>)
+
+    if command_lower.startswith("weather in "):
+        city = command[len("weather in "):].strip()
+        show_weather(city)
+        return True
+
     # Write or append to a file: write file <path> with <text> / append to <path> with <text>
 
     for prefix, append_mode in (("write file ", False), ("append to ", True)):
@@ -503,6 +540,12 @@ def process_command(command):
             else:
                 print("Nexus: Please specify both the source file and the destination folder.")
 
+        elif action == "copy_item":
+            if isinstance(target, str) and target.strip() and isinstance(destination, str) and destination.strip():
+                copy_item(target.strip(), destination.strip())
+            else:
+                print("Nexus: Please specify both the source path and the destination folder.")
+
         else:
             print("Nexus: Unsupported file action.")
 
@@ -548,6 +591,10 @@ def process_command(command):
             start_stopwatch()
         else:
             print("Nexus: Unsupported utility command.")
+
+    elif intent == "weather":
+
+        show_weather(target if isinstance(target, str) else None)
 
     elif intent == "general_question":
 
