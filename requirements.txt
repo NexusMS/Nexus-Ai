@@ -12,3 +12,8 @@ psutil>=5.9.0
 # Exact Windows master volume control (optional; falls back to basic key events if missing)
 comtypes>=1.2.0
 
+# Screenshot capture and Windows clipboard image copying
+Pillow>=10.0.0
+pywin32>=306
+
+

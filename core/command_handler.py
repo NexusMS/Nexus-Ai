@@ -23,6 +23,11 @@ from automation.system_controls import (
     restart_pc,
     shutdown_pc
 )
+from automation.utilities import (
+    take_screenshot,
+    start_timer,
+    start_stopwatch
+)
 
 from automation.general_actions import (
     say_hello,
@@ -81,7 +86,14 @@ commands = {
     "restart pc": restart_pc,
     "shutdown": shutdown_pc,
     "shut down": shutdown_pc,
-    "shutdown pc": shutdown_pc
+    "shutdown pc": shutdown_pc,
+    "ss": lambda: take_screenshot(False),
+    "click ss": lambda: take_screenshot(False),
+    "take screenshot": lambda: take_screenshot(False),
+    "click ss and copy": lambda: take_screenshot(True),
+    "take screenshot and copy": lambda: take_screenshot(True),
+    "start stopwatch": start_stopwatch,
+    "stopwatch": start_stopwatch
 }
 
 
@@ -525,6 +537,17 @@ def process_command(command):
             control_actions[target]()
         else:
             print("Nexus: Unsupported system control command.")
+
+    elif intent == "utility":
+
+        if target == "screenshot":
+            take_screenshot(copy_to_clipboard=bool(result.get("copy", False)))
+        elif target == "start_timer":
+            start_timer(result.get("seconds"))
+        elif target == "start_stopwatch":
+            start_stopwatch()
+        else:
+            print("Nexus: Unsupported utility command.")
 
     elif intent == "general_question":
 

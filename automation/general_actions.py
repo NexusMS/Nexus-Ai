@@ -4,7 +4,7 @@ def say_hello():
 
 
 def show_help():
-    print("""
+    print(r"""
 ================ NEXUS HELP ================
 
 [ GENERAL ]
@@ -28,7 +28,13 @@ def show_help():
   set volume to <0-100>% (e.g. turn my volume to 50%)
   mute / unmute
   lock pc / sleep pc
-  restart pc / shutdown pc (closes running apps first) (default is google)
+  restart pc / shutdown pc (closes running apps first)
+
+[ SCREENSHOT, TIMER & STOPWATCH ]
+  click ss / take screenshot (saves to Pictures\Screenshots)
+  click ss and copy / take screenshot and copy
+  start timer for <duration> (opens live timer window)
+  start stopwatch / stopwatch (opens live stopwatch window) (default is google)
 
 [ FILE MANAGEMENT ]
   list files in <folder>
