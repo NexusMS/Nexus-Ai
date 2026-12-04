@@ -6,7 +6,7 @@ from ai.llm import ask_ai
 from core.command_parser import normalize_command
 from core.intent_recognition import recognize_intent
 
-from automation.app_launcher import open_app, apps, websites, aliases
+from automation.app_launcher import open_app, close_app, apps, websites, aliases
 from automation.web_search import search_web, search_google, search_youtube, search_spotify, search_github
 from automation.system_controls import (
     show_time,
@@ -174,6 +174,7 @@ file_commands = {
 # ==============================
 
 launch_commands = ("open ", "launch ", "start ", "run ")
+close_commands = ("close ", "quit ")
 
 
 # ==============================
@@ -444,6 +445,15 @@ def process_command(command):
                 return True
             break
 
+    # Closing running applications (e.g. "close discord", "quit spotify")
+
+    if normalized.startswith(close_commands):
+
+        app_name = normalized.split(" ", 1)[1].strip()
+        if app_name and not set(app_name.split()).intersection({"pc", "computer", "laptop", "system", "screen", "stopwatch", "timer"}):
+            close_app(app_name)
+            return True
+
     # Application, website, or direct file/folder path launching
 
     if normalized.startswith(launch_commands):
@@ -459,6 +469,12 @@ def process_command(command):
 
         # Launch immediately for known apps/websites; let indirect phrases (e.g. "open my email") fall through to AI
         if resolved_name in apps or resolved_name in websites:
+            open_app(app_name)
+            return True
+
+        # For direct app launch commands (e.g. "open vlc"), search installed PC apps directly
+        words = set(app_name.split())
+        if app_name and not words.intersection({"my", "the", "website", "site", "web", "and", "in", "on", "stopwatch"}):
             open_app(app_name)
             return True
 
@@ -484,6 +500,13 @@ def process_command(command):
             open_app(target)
         else:
             print("Nexus: Please specify an application.")
+
+    elif intent == "close_app":
+
+        if isinstance(target, str) and target.strip():
+            close_app(target)
+        else:
+            print("Nexus: Please specify an application to close.")
 
     elif intent == "system_info":
 

@@ -1,8 +1,14 @@
 
+import ctypes
+import json
+import re
 import subprocess
+import time
 import webbrowser
 import os
 import shutil
+import winreg
+import psutil
 
 
 # Favourite websites
@@ -149,6 +155,178 @@ aliases = {
 }
 
 
+NOISE_APP_WORDS = {
+    "uninstall", "setup", "install", "updater", "update", "crash",
+    "helper", "repair", "remove", "log", "readme", "manual", "documentation"
+}
+
+
+def _is_noisy_name(stem, query_words):
+    tokens = set(re.findall(r"[a-z0-9]+", stem.lower()))
+    # Allow a noise word only if the user specifically asked for it
+    return any(w in tokens and w not in query_words for w in NOISE_APP_WORDS)
+
+
+def _match_score(candidate_name, query):
+    """Lower score is a better match; returns None if not a match."""
+    cand = candidate_name.lower().strip()
+    if cand == query:
+        return 0
+    if cand.startswith(query + " ") or cand.startswith(query + "-") or cand.startswith(query + "."):
+        return 1
+    if re.search(rf"(?<!\w){re.escape(query)}(?!\w)", cand):
+        return 2
+    return None
+
+
+def _search_start_menu(query, query_words):
+    roots = [
+        os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu", "Programs"),
+        os.path.join(os.environ.get("PROGRAMDATA", ""), "Microsoft", "Windows", "Start Menu", "Programs")
+    ]
+    best = None
+
+    for root_dir in roots:
+        if not root_dir or not os.path.isdir(root_dir):
+            continue
+        for current_root, _, files in os.walk(root_dir):
+            for filename in files:
+                stem, ext = os.path.splitext(filename)
+                # Only allow real app shortcuts/executables (never .log, .txt, etc.)
+                if ext.lower() not in (".lnk", ".exe"):
+                    continue
+                if _is_noisy_name(stem, query_words):
+                    continue
+                score = _match_score(stem, query)
+                if score is not None:
+                    full_path = os.path.join(current_root, filename)
+                    if best is None or score < best[0]:
+                        best = (score, ("file", full_path, stem))
+                        if score == 0:
+                            return best
+
+    return best
+
+
+def _search_registry_app_paths(query):
+    subkey_path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
+    best = None
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, subkey_path) as base_key:
+                count = winreg.QueryInfoKey(base_key)[0]
+                for i in range(count):
+                    key_name = winreg.EnumKey(base_key, i)
+                    stem, ext = os.path.splitext(key_name)
+                    if ext.lower() != ".exe":
+                        continue
+                    score = _match_score(stem, query)
+                    if score is None:
+                        continue
+                    try:
+                        with winreg.OpenKey(base_key, key_name) as app_key:
+                            exe_path, _ = winreg.QueryValueEx(app_key, "")
+                            exe_path = os.path.expandvars(exe_path.strip().strip('"'))
+                            if exe_path.lower().endswith(".exe") and os.path.isfile(exe_path):
+                                if best is None or score < best[0]:
+                                    best = (score, ("exe", exe_path, stem))
+                                    if score == 0:
+                                        return best
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return best
+
+
+def _search_uwp_apps(query, query_words):
+    try:
+        output = subprocess.check_output(
+            ["powershell", "-NoProfile", "-Command", "Get-StartApps | ConvertTo-Json -Compress"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=5
+        ).strip()
+        if not output:
+            return None
+        items = json.loads(output)
+        if isinstance(items, dict):
+            items = [items]
+    except Exception:
+        return None
+
+    best = None
+    for item in items:
+        app_name = item.get("Name", "")
+        app_id = item.get("AppID", "")
+        if not app_name or not app_id or _is_noisy_name(app_name, query_words):
+            continue
+        score = _match_score(app_name, query)
+        if score is not None and (best is None or score < best[0]):
+            best = (score, ("uwp", app_id, app_name))
+            if score == 0:
+                return best
+
+    return best
+
+
+def _find_installed_app(name):
+    """Searches Start Menu shortcuts, App Paths registry, PATH executables, and Store apps (never .log/.txt files)."""
+    query = name.strip().lower()
+    if not query:
+        return None
+    query_words = set(re.findall(r"[a-z0-9]+", query))
+
+    candidates = []
+
+    # 1. Start Menu shortcuts (.lnk / .exe)
+    sm_match = _search_start_menu(query, query_words)
+    if sm_match:
+        if sm_match[0] == 0:
+            return sm_match[1]
+        candidates.append(sm_match)
+
+    # 2. Windows Registry App Paths (.exe)
+    reg_match = _search_registry_app_paths(query)
+    if reg_match:
+        if reg_match[0] == 0:
+            return reg_match[1]
+        candidates.append(reg_match)
+
+    # 3. Executables on PATH (e.g. cmd, mspaint, code)
+    which_path = shutil.which(query)
+    if which_path and os.path.splitext(which_path)[1].lower() in (".exe", ".cmd", ".bat"):
+        stem = os.path.splitext(os.path.basename(which_path))[0]
+        score = _match_score(stem, query)
+        which_match = (score if score is not None else 0, ("exe", which_path, stem))
+        if which_match[0] == 0:
+            return which_match[1]
+        candidates.append(which_match)
+
+    # 4. Windows Store / UWP apps (only query PowerShell if no exact/prefix match yet)
+    if not candidates or min(c[0] for c in candidates) > 1:
+        uwp_match = _search_uwp_apps(query, query_words)
+        if uwp_match:
+            candidates.append(uwp_match)
+
+    if not candidates:
+        return None
+
+    candidates.sort(key=lambda item: item[0])
+    return candidates[0][1]
+
+
+def _launch_found_app(match, original_name):
+    kind, target, label = match
+    if kind == "file":
+        os.startfile(target)
+    elif kind == "exe":
+        subprocess.Popen([target])
+    elif kind == "uwp":
+        subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{target}"])
+    print(f"Nexus: Launching {label or original_name}.")
+
+
 def open_app(name):
 
     name = name.strip().lower()
@@ -164,8 +342,158 @@ def open_app(name):
             open_website(name)
 
         else:
-            print(f"Nexus: I don't know '{name}' yet.")
+            match = _find_installed_app(name)
+            if match:
+                _launch_found_app(match, name)
+            else:
+                print(f"Nexus: App '{name}' not found.")
 
     except Exception as error:
         print(f"Nexus: Something went wrong while opening {name}.")
         print("Error:", error)
+
+
+# Common app names whose Windows process (.exe) name differs from the spoken name
+CLOSE_EXE_ALIASES = {
+    "calculator": ["calculatorapp", "calc"],
+    "vs code": ["code"],
+    "vscode": ["code"],
+    "visual studio code": ["code"],
+    "google chrome": ["chrome"],
+    "microsoft edge": ["msedge"],
+    "edge": ["msedge"],
+    "word": ["winword"],
+    "powerpoint": ["powerpnt"],
+    "file explorer": ["explorer"],
+    "windows media player": ["wmplayer"]
+}
+
+PROTECTED_CLOSE_PROCESSES = {
+    "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe",
+    "lsass.exe", "smss.exe", "svchost.exe", "dwm.exe", "conhost.exe"
+}
+
+
+def _protected_app_pids():
+    protected = {os.getpid()}
+    try:
+        for parent in psutil.Process(os.getpid()).parents():
+            protected.add(parent.pid)
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        pass
+    return protected
+
+
+def _visible_windows_by_pid():
+    """Returns a dict of {pid: [(hwnd, window_title), ...]} for visible Windows app windows."""
+    user32 = ctypes.windll.user32
+    windows = {}
+    enum_proc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+    def _collect(hwnd, _lparam):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        length = user32.GetWindowTextLengthW(hwnd)
+        title = ""
+        if length > 0:
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            title = buf.value
+        pid = ctypes.c_ulong()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value:
+            windows.setdefault(pid.value, []).append((hwnd, title))
+        return True
+
+    user32.EnumWindows(enum_proc(_collect), 0)
+    return windows
+
+
+def close_app(name):
+    """Closes a running Windows application cleanly by process name or window title."""
+    query = name.strip().lower()
+    query = re.sub(r"^(?:the)\s+", "", query)
+    query = re.sub(r"\s+(?:app|application|program|window)$", "", query).strip()
+    if query.endswith(".exe"):
+        query = query[:-4]
+
+    query = aliases.get(query, query)
+    if not query:
+        print("Nexus: Please specify an application to close.")
+        return
+
+    # Special safe handling for File Explorer: close folder windows only, never kill the Windows taskbar shell
+    if query in ("file explorer", "explorer"):
+        user32 = ctypes.windll.user32
+        WM_CLOSE = 0x0010
+        closed = 0
+        for _pid, hwnd_list in _visible_windows_by_pid().items():
+            for hwnd, _title in hwnd_list:
+                cls_buf = ctypes.create_unicode_buffer(64)
+                user32.GetClassNameW(hwnd, cls_buf, 64)
+                if cls_buf.value == "CabinetWClass":
+                    user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+                    closed += 1
+        if closed:
+            print("Nexus: Closed File Explorer.")
+        else:
+            print("Nexus: File Explorer is not open.")
+        return
+
+    target_stems = {query}
+    target_stems.update(CLOSE_EXE_ALIASES.get(query, []))
+    protected_pids = _protected_app_pids()
+    windows_map = _visible_windows_by_pid()
+
+    matched_procs = []
+    matched_hwnds = []
+
+    for proc in psutil.process_iter(["pid", "name"]):
+        try:
+            pid = proc.info["pid"]
+            proc_name = (proc.info["name"] or "").lower()
+            if pid in protected_pids or not proc_name or proc_name in PROTECTED_CLOSE_PROCESSES or proc_name == "explorer.exe":
+                continue
+
+            stem = proc_name[:-4] if proc_name.endswith(".exe") else proc_name
+            name_match = any(
+                stem == t or stem.startswith(t + " ") or re.search(rf"(?<!\w){re.escape(t)}(?!\w)", stem)
+                for t in target_stems
+            )
+
+            win_entries = windows_map.get(pid, [])
+            title_match = any(
+                re.search(rf"(?<!\w){re.escape(query)}(?!\w)", title.lower())
+                for _hwnd, title in win_entries if title
+            )
+
+            if name_match or title_match:
+                matched_procs.append(proc)
+                for hwnd, _title in win_entries:
+                    matched_hwnds.append(hwnd)
+
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+
+    if not matched_procs:
+        print(f"Nexus: {name.strip().title()} is not running.")
+        return
+
+    # Ask windows to close gracefully first
+    user32 = ctypes.windll.user32
+    WM_CLOSE = 0x0010
+    for hwnd in matched_hwnds:
+        user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+
+    if matched_hwnds:
+        time.sleep(0.5)
+
+    # Terminate any matched processes still running
+    for proc in matched_procs:
+        try:
+            if proc.is_running():
+                proc.terminate()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+
+    print(f"Nexus: Closed {query.title()}.")

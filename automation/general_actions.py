@@ -14,6 +14,7 @@ def show_help():
 
 [ APPLICATIONS & WEBSITES ]
   open <app or website>
+  close <running app>
 
 [ WEB SEARCH ]
   search google for <query>

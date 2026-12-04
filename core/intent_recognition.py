@@ -353,6 +353,28 @@ def detect_weather_intent(user_input):
     return {"intent": "weather", "target": ""}
 
 
+def detect_close_app_intent(user_input):
+    """Detects natural requests to close a running app (without colliding with lock/shutdown/timer/stopwatch)."""
+    text = user_input.lower().strip().rstrip("?!.")
+
+    if DEFINITION_START.match(text) is not None:
+        return None
+
+    if any(contains_phrase(text, w) for w in ("pc", "computer", "laptop", "system", "screen", "timer", "stopwatch")):
+        return None
+
+    match = re.match(
+        r"^(?:(?:please|can you|could you|would you)\s+)*(?:close|quit|kill|stop|exit|shut down)\s+(?:the\s+)?(.+?)(?:\s+(?:app|application|program|window))?$",
+        text
+    )
+    if match:
+        app_name = match.group(1).strip()
+        if app_name and "." not in app_name:
+            return {"intent": "close_app", "target": app_name}
+
+    return None
+
+
 def unknown_result():
     return {
         "intent": "unknown",
@@ -502,6 +524,11 @@ def recognize_intent(user_input):
         if weather_result:
             return weather_result
 
+        # Check requests to close a running app
+        close_app_result = detect_close_app_intent(user_input)
+        if close_app_result:
+            return close_app_result
+
         # 1. Python-based system intent detection
         system_result = detect_system_intent(text)
 
@@ -578,9 +605,14 @@ Classify the user's request using ONLY these intents:
    Available apps: {available_apps}
    Available websites: {available_websites}
    Aliases: {available_aliases}
-   Target must be one of those exact canonical names (for example, "check my email" -> "gmail", "open my browser" -> "brave").
+   If it matches a known app/website/alias, use that exact canonical name (for example, "check my email" -> "gmail", "open my browser" -> "brave").
+   If it is another installed PC app (for example, "vlc", "steam", "whatsapp"), put that app name in "target".
 
-2. general_question
+2. close_app
+   User wants to close/quit a running application on their PC (NOT lock or shut down the PC).
+   Put the application name in "target" (for example, "close discord" -> "discord").
+
+3. general_question
    User asks a general question or requests an explanation.
 
 3. system_info
@@ -866,37 +898,50 @@ User request:
         if intent == "weather":
             return {"intent": "weather", "target": raw_target}
 
+        # CLOSE APPLICATION VALIDATION
+        if intent == "close_app":
+
+            if target and "." not in target and re.search(rf"(?<!\w){re.escape(target)}(?!\w)", user_input.lower()):
+                return {"intent": "close_app", "target": target}
+            return unknown_result()
+
         # APPLICATION VALIDATION
         if intent == "open_app":
 
             valid_targets = set(apps) | set(websites)
 
-            if target not in valid_targets:
-                return unknown_result()
+            if target in valid_targets:
+                # Accept direct names, aliases, and common indirect hint words
+                possible_names = [target] + APP_HINTS.get(target, [])
 
-            # Accept direct names, aliases, and common indirect hint words
-            possible_names = [target] + APP_HINTS.get(target, [])
+                for alias, actual_name in aliases.items():
+                    if actual_name == target:
+                        possible_names.append(alias)
 
-            for alias, actual_name in aliases.items():
-
-                if actual_name == target:
-                    possible_names.append(alias)
-
-            mentioned = any(
-                re.search(
-                    rf"(?<!\w){re.escape(name)}(?!\w)",
-                    user_input.lower()
+                mentioned = any(
+                    re.search(
+                        rf"(?<!\w){re.escape(name)}(?!\w)",
+                        user_input.lower()
+                    )
+                    for name in possible_names
                 )
-                for name in possible_names
-            )
 
-            if not mentioned:
-                return unknown_result()
+                if not mentioned:
+                    return unknown_result()
 
-            return {
-                "intent": "open_app",
-                "target": target
-            }
+                return {
+                    "intent": "open_app",
+                    "target": target
+                }
+
+            # Allow any installed PC app name mentioned in the request (never file paths like .log/.txt)
+            if target and "." not in target and re.search(rf"(?<!\w){re.escape(target)}(?!\w)", user_input.lower()):
+                return {
+                    "intent": "open_app",
+                    "target": target
+                }
+
+            return unknown_result()
 
         return unknown_result()
 
