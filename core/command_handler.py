@@ -169,9 +169,9 @@ Actual system information:
 {formatted_data}
 """
 
-    response = ask_ai(prompt)
-
-    print("\nNexus:", clean_ai_response(response))
+    # Stream the AI's system analysis live as tokens arrive
+    print("\nNexus: ", end="", flush=True)
+    ask_ai(prompt, stream=True)
 
 
 # ==============================
@@ -347,10 +347,9 @@ def process_command(command):
     elif intent == "general_question":
 
         print("\nNexus: Thinking...")
-
-        response = ask_ai(target)
-
-        print("\nNexus:", clean_ai_response(response))
+        # Stream the AI's answer live as tokens arrive
+        print("\nNexus: ", end="", flush=True)
+        ask_ai(target, stream=True)
 
     else:
 

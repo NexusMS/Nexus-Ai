@@ -3,13 +3,12 @@ import json
 import urllib.request
 import urllib.error
 
-
-OLLAMA_URL = "http://localhost:11434/api/chat"
-MODEL = "qwen2.5:1.5b"
+from config import OLLAMA_URL, MODEL, REQUEST_TIMEOUT
 
 
-# Sends a prompt to the local Ollama server and returns the AI's text reply
-def ask_ai(message):
+# Sends a prompt to the local Ollama server.
+# When stream=True, prints tokens live as they arrive and returns the full text.
+def ask_ai(message, stream=False):
 
     data = {
         "model": MODEL,
@@ -19,7 +18,7 @@ def ask_ai(message):
                 "content": message
             }
         ],
-        "stream": False
+        "stream": stream
     }
 
     request = urllib.request.Request(
@@ -30,23 +29,47 @@ def ask_ai(message):
     )
 
     try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            result = json.loads(response.read().decode("utf-8"))
+        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
+            if not stream:
+                result = json.loads(response.read().decode("utf-8"))
+                return result["message"]["content"]
 
-        return result["message"]["content"]
+            # Read newline-delimited JSON chunks from Ollama as they stream in
+            chunks = []
+            for raw_line in response:
+                line = raw_line.decode("utf-8").strip()
+                if not line:
+                    continue
+
+                part = json.loads(line)
+                token = part.get("message", {}).get("content", "")
+                if token:
+                    print(token, end="", flush=True)
+                    chunks.append(token)
+
+                if part.get("done"):
+                    break
+
+            print()
+            return "".join(chunks)
 
     # Handle connection failures (e.g. Ollama is not running)
     except urllib.error.URLError as error:
-        return f"Nexus AI: Could not connect to Ollama. {error}"
+        msg = f"Nexus AI: Could not connect to Ollama. {error}"
 
     # Handle slow responses that exceed the timeout
     except TimeoutError:
-        return "Nexus AI: Request timed out while waiting for Ollama."
+        msg = "Nexus AI: Request timed out while waiting for Ollama."
 
     # Handle unexpected JSON structure from Ollama
     except (KeyError, ValueError) as error:
-        return f"Nexus AI: Invalid response. {error}"
+        msg = f"Nexus AI: Invalid response. {error}"
 
     # Catch any other unexpected error so Nexus never crashes
     except Exception as error:
-        return f"Nexus AI: Unexpected error. {error}"
+        msg = f"Nexus AI: Unexpected error. {error}"
+
+    if stream:
+        print(msg)
+
+    return msg

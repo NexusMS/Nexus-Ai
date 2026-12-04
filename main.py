@@ -1,9 +1,10 @@
 # Nexus - Main Entry Point
 
+from config import ASSISTANT_NAME, VERSION
 from core.command_handler import process_command
 
-assistant_name = "Nexus"
-version = "1.0"
+assistant_name = ASSISTANT_NAME
+version = VERSION
 
 
 def start_nexus():
