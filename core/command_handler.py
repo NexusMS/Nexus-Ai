@@ -7,6 +7,7 @@ from core.command_parser import normalize_command
 from core.intent_recognition import recognize_intent
 
 from automation.app_launcher import open_app, apps, websites, aliases
+from automation.web_search import search_web, search_google, search_youtube, search_spotify, search_github
 
 from automation.general_actions import (
     say_hello,
@@ -321,6 +322,47 @@ def process_command(command):
 
         return True
 
+    # Web search commands (uses original command text so words like "for" stay in the query)
+
+    explicit_search_prefixes = (
+        ("search google for ", search_google),
+        ("search youtube for ", search_youtube),
+        ("search spotify for ", search_spotify),
+        ("search github for ", search_github),
+        ("search google ", search_google),
+        ("search youtube ", search_youtube),
+        ("search spotify ", search_spotify),
+        ("search github ", search_github)
+    )
+
+    for prefix, search_fn in explicit_search_prefixes:
+        if command_lower.startswith(prefix):
+            query = command[len(prefix):].strip()
+            if query:
+                search_fn(query)
+            else:
+                print("Nexus: Please provide something to search for.")
+            return True
+
+    # For generic "search ...", run Google directly unless another site (e.g. "in youtube") or "and" is mentioned
+    for prefix in ("search for ", "search "):
+        if command_lower.startswith(prefix):
+            query = command[len(prefix):].strip()
+            if not query:
+                print("Nexus: Please provide something to search for.")
+                return True
+
+            has_site_hint = any(
+                hint in command_lower
+                for hint in (" in youtube", " on youtube", " in yt", " on yt",
+                             " in spotify", " on spotify", " in github", " on github",
+                             " in google", " on google", " and ")
+            )
+            if not has_site_hint:
+                search_google(query)
+                return True
+            break
+
     # Application, website, or direct file/folder path launching
 
     if normalized.startswith(launch_commands):
@@ -419,6 +461,14 @@ def process_command(command):
 
         else:
             print("Nexus: Unsupported file action.")
+
+    elif intent == "web_search":
+
+        engine = result.get("engine", "google")
+        if isinstance(target, str) and target.strip():
+            search_web(engine, target.strip())
+        else:
+            print("Nexus: Please specify what you want to search for.")
 
     elif intent == "general_question":
 

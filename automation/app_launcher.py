@@ -8,6 +8,7 @@ import shutil
 # Favourite websites
 websites = {
     "youtube": "https://www.youtube.com",
+    "spotify": "https://open.spotify.com",
     "gemini": "https://gemini.google.com",
     "chatgpt": "https://chatgpt.com",
     "google": "https://www.google.com",

@@ -15,6 +15,13 @@ def show_help():
 [ APPLICATIONS & WEBSITES ]
   open <app or website>
 
+[ WEB SEARCH ]
+  search google for <query>
+  search youtube for <query>
+  search spotify for <query>
+  search github for <query>
+  search <query>
+
 [ FILE MANAGEMENT ]
   list files in <folder>
   create folder <path>
