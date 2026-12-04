@@ -8,3 +8,7 @@
 
 # System monitoring (CPU, RAM, battery, processes, storage drives)
 psutil>=5.9.0
+
+# Exact Windows master volume control (optional; falls back to basic key events if missing)
+comtypes>=1.2.0
+

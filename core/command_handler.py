@@ -8,6 +8,19 @@ from core.intent_recognition import recognize_intent
 
 from automation.app_launcher import open_app, apps, websites, aliases
 from automation.web_search import search_web, search_google, search_youtube, search_spotify, search_github
+from automation.system_controls import (
+    show_time,
+    show_date,
+    show_date_and_time,
+    show_volume,
+    set_volume,
+    volume_up,
+    volume_down,
+    mute_volume,
+    unmute_volume,
+    lock_pc,
+    sleep_pc
+)
 
 from automation.general_actions import (
     say_hello,
@@ -49,7 +62,19 @@ from automation.file_manager import (
 
 commands = {
     "hello": say_hello,
-    "help": show_help
+    "help": show_help,
+    "time": show_time,
+    "date": show_date,
+    "date and time": show_date_and_time,
+    "volume": show_volume,
+    "volume up": volume_up,
+    "volume down": volume_down,
+    "mute": mute_volume,
+    "unmute": unmute_volume,
+    "lock": lock_pc,
+    "lock pc": lock_pc,
+    "sleep": sleep_pc,
+    "sleep pc": sleep_pc
 }
 
 
@@ -469,6 +494,28 @@ def process_command(command):
             search_web(engine, target.strip())
         else:
             print("Nexus: Please specify what you want to search for.")
+
+    elif intent == "system_control":
+
+        control_actions = {
+            "show_time": show_time,
+            "show_date": show_date,
+            "show_datetime": show_date_and_time,
+            "show_volume": show_volume,
+            "volume_up": volume_up,
+            "volume_down": volume_down,
+            "mute_volume": mute_volume,
+            "unmute_volume": unmute_volume,
+            "lock_pc": lock_pc,
+            "sleep_pc": sleep_pc
+        }
+
+        if target == "set_volume":
+            set_volume(result.get("level"))
+        elif target in control_actions:
+            control_actions[target]()
+        else:
+            print("Nexus: Unsupported system control command.")
 
     elif intent == "general_question":
 

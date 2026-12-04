@@ -20,7 +20,14 @@ def show_help():
   search youtube for <query>
   search spotify for <query>
   search github for <query>
-  search <query> (default is google)
+  search <query>
+
+[ DATE, TIME & WINDOWS CONTROLS ]
+  time / date / date and time
+  volume / volume up / volume down
+  set volume to <0-100>% (e.g. turn my volume to 50%)
+  mute / unmute
+  lock pc / sleep pc (default is google)
 
 [ FILE MANAGEMENT ]
   list files in <folder>
