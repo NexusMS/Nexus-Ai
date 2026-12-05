@@ -6,7 +6,7 @@ import threading
 import time
 from datetime import datetime
 
-from config import SCREENSHOTS_DIR
+from config import SCREENSHOTS_DIR, NEXUS_THEME
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -101,42 +101,107 @@ def _play_timer_alert():
         pass
 
 
-def _run_timer_gui(total_seconds):
+def _apply_dark_titlebar(root):
+    """Requests Windows dark title bar for the Tkinter window when supported."""
+    try:
+        import ctypes
+        root.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+        value = ctypes.c_int(1)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(value), ctypes.sizeof(value))
+    except Exception:
+        pass
+
+
+def _make_button(parent, text, command, primary=False, width=10):
     import tkinter as tk
 
+    bg = NEXUS_THEME["accent"] if primary else NEXUS_THEME["border"]
+    hover_bg = NEXUS_THEME["accent_hover"] if primary else "#363346"
+    fg = NEXUS_THEME["accent_text"] if primary else NEXUS_THEME["text"]
+
+    btn = tk.Button(
+        parent,
+        text=text,
+        width=width,
+        command=command,
+        bg=bg,
+        fg=fg,
+        activebackground=hover_bg,
+        activeforeground=fg,
+        disabledforeground=NEXUS_THEME["muted"],
+        relief="flat",
+        bd=0,
+        pady=6,
+        cursor="hand2",
+        font=("Segoe UI", 10, "bold" if primary else "normal")
+    )
+    btn.bind("<Enter>", lambda _e: btn.config(bg=hover_bg) if btn["state"] != "disabled" else None)
+    btn.bind("<Leave>", lambda _e: btn.config(bg=bg))
+    return btn
+
+
+def _run_timer_gui(total_seconds, auto_close_ms=None):
+    import tkinter as tk
+
+    t = NEXUS_THEME
     root = tk.Tk()
     root.title("Nexus Timer")
-    root.geometry("320x200")
+    root.geometry("360x250")
     root.resizable(False, False)
-    root.configure(bg="#1e1e2e")
+    root.configure(bg=t["bg"])
+    _apply_dark_titlebar(root)
+
+    # Obsidian card with Phantom 1px border
+    card = tk.Frame(
+        root, bg=t["surface"],
+        highlightbackground=t["border"], highlightthickness=1
+    )
+    card.pack(fill="both", expand=True, padx=14, pady=14)
 
     state = {
         "remaining": float(total_seconds),
         "last_tick": time.monotonic(),
         "running": True,
-        "finished": False
+        "finished": False,
+        "after_id": None
     }
 
-    title_label = tk.Label(
-        root, text=f"Timer ({format_duration(total_seconds)})",
-        font=("Segoe UI", 11), bg="#1e1e2e", fg="#a6adc8"
-    )
-    title_label.pack(pady=(14, 4))
+    # Header bar: "NEXUS TIMER" on left, live status on right
+    header = tk.Frame(card, bg=t["surface"])
+    header.pack(fill="x", padx=16, pady=(14, 2))
 
-    time_label = tk.Label(
-        root, text=_format_clock(total_seconds),
-        font=("Consolas", 36, "bold"), bg="#1e1e2e", fg="#cdd6f4"
-    )
-    time_label.pack(pady=6)
+    tk.Label(
+        header, text=f"NEXUS  \u2022  {format_duration(total_seconds).upper()}",
+        font=("Segoe UI", 9, "bold"), bg=t["surface"], fg=t["muted"]
+    ).pack(side="left")
 
     status_label = tk.Label(
-        root, text="Running",
-        font=("Segoe UI", 10), bg="#1e1e2e", fg="#89b4fa"
+        header, text="\u25cf Running",
+        font=("Segoe UI", 9, "bold"), bg=t["surface"], fg=t["status"]
     )
-    status_label.pack(pady=(0, 8))
+    status_label.pack(side="right")
 
-    btn_frame = tk.Frame(root, bg="#1e1e2e")
-    btn_frame.pack(pady=4)
+    # Main countdown digits
+    time_label = tk.Label(
+        card, text=_format_clock(total_seconds),
+        font=("Consolas", 38, "bold"), bg=t["surface"], fg=t["text"]
+    )
+    time_label.pack(pady=(10, 8))
+
+    # Smooth progress bar (Phantom track + Ultraviolet fill)
+    bar_width = 292
+    progress_canvas = tk.Canvas(
+        card, width=bar_width, height=6,
+        bg=t["border"], highlightthickness=0
+    )
+    progress_canvas.pack(pady=(0, 14))
+    progress_fill = progress_canvas.create_rectangle(
+        0, 0, bar_width, 6, fill=t["accent"], width=0
+    )
+
+    btn_frame = tk.Frame(card, bg=t["surface"])
+    btn_frame.pack(pady=(2, 12))
 
     def toggle_pause():
         if state["finished"]:
@@ -145,8 +210,8 @@ def _run_timer_gui(total_seconds):
         state["last_tick"] = time.monotonic()
         pause_btn.config(text="Resume" if not state["running"] else "Pause")
         status_label.config(
-            text="Paused" if not state["running"] else "Running",
-            fg="#f9e2af" if not state["running"] else "#89b4fa"
+            text="\u25cf Paused" if not state["running"] else "\u25cf Running",
+            fg=t["paused"] if not state["running"] else t["status"]
         )
 
     def reset_timer():
@@ -154,20 +219,16 @@ def _run_timer_gui(total_seconds):
         state["last_tick"] = time.monotonic()
         state["running"] = True
         state["finished"] = False
-        pause_btn.config(text="Pause", state="normal")
-        time_label.config(text=_format_clock(total_seconds), fg="#cdd6f4")
-        status_label.config(text="Running", fg="#89b4fa")
+        pause_btn.config(text="Pause", state="normal", bg=t["accent"])
+        time_label.config(text=_format_clock(total_seconds), fg=t["text"])
+        status_label.config(text="\u25cf Running", fg=t["status"])
+        progress_canvas.coords(progress_fill, 0, 0, bar_width, 6)
+        progress_canvas.itemconfig(progress_fill, fill=t["accent"])
 
-    pause_btn = tk.Button(
-        btn_frame, text="Pause", width=10, command=toggle_pause,
-        bg="#313244", fg="#cdd6f4", relief="flat", font=("Segoe UI", 10)
-    )
+    pause_btn = _make_button(btn_frame, "Pause", toggle_pause, primary=True, width=11)
     pause_btn.pack(side="left", padx=6)
 
-    reset_btn = tk.Button(
-        btn_frame, text="Reset", width=10, command=reset_timer,
-        bg="#313244", fg="#cdd6f4", relief="flat", font=("Segoe UI", 10)
-    )
+    reset_btn = _make_button(btn_frame, "Reset", reset_timer, primary=False, width=11)
     reset_btn.pack(side="left", padx=6)
 
     def tick():
@@ -180,19 +241,30 @@ def _run_timer_gui(total_seconds):
                 state["remaining"] = 0
                 state["finished"] = True
                 state["running"] = False
-                time_label.config(text="00:00", fg="#a6e3a1")
-                status_label.config(text="Time's Up!", fg="#a6e3a1")
-                pause_btn.config(state="disabled")
+                time_label.config(text="00:00", fg=t["status"])
+                status_label.config(text="\u25cf Time's Up!", fg=t["status"])
+                pause_btn.config(state="disabled", bg=t["border"])
+                progress_canvas.coords(progress_fill, 0, 0, 0, 6)
                 root.attributes("-topmost", True)
                 threading.Thread(target=_play_timer_alert, daemon=True).start()
             else:
                 time_label.config(text=_format_clock(int(state["remaining"] + 0.99)))
+                ratio = max(0.0, min(1.0, state["remaining"] / total_seconds))
+                progress_canvas.coords(progress_fill, 0, 0, int(bar_width * ratio), 6)
         else:
             state["last_tick"] = now
 
-        root.after(150, tick)
+        state["after_id"] = root.after(100, tick)
 
-    root.after(150, tick)
+    def on_close():
+        if state["after_id"] is not None:
+            root.after_cancel(state["after_id"])
+        root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", on_close)
+    state["after_id"] = root.after(100, tick)
+    if auto_close_ms is not None:
+        root.after(auto_close_ms, on_close)
     root.mainloop()
 
 
@@ -230,46 +302,68 @@ def _format_stopwatch(elapsed):
     return f"{minutes:02d}:{rem:05.2f}"
 
 
-def _run_stopwatch_gui():
+def _run_stopwatch_gui(auto_close_ms=None):
     import tkinter as tk
 
+    t = NEXUS_THEME
     root = tk.Tk()
     root.title("Nexus Stopwatch")
-    root.geometry("340x270")
+    root.geometry("360x320")
     root.resizable(False, False)
-    root.configure(bg="#1e1e2e")
+    root.configure(bg=t["bg"])
+    _apply_dark_titlebar(root)
+
+    card = tk.Frame(
+        root, bg=t["surface"],
+        highlightbackground=t["border"], highlightthickness=1
+    )
+    card.pack(fill="both", expand=True, padx=14, pady=14)
 
     state = {
         "elapsed": 0.0,
         "last_tick": time.monotonic(),
         "running": True,
-        "laps": []
+        "laps": [],
+        "after_id": None
     }
 
+    header = tk.Frame(card, bg=t["surface"])
+    header.pack(fill="x", padx=16, pady=(14, 2))
+
     tk.Label(
-        root, text="Stopwatch",
-        font=("Segoe UI", 11), bg="#1e1e2e", fg="#a6adc8"
-    ).pack(pady=(12, 2))
+        header, text="NEXUS  \u2022  STOPWATCH",
+        font=("Segoe UI", 9, "bold"), bg=t["surface"], fg=t["muted"]
+    ).pack(side="left")
+
+    status_label = tk.Label(
+        header, text="\u25cf Running",
+        font=("Segoe UI", 9, "bold"), bg=t["surface"], fg=t["status"]
+    )
+    status_label.pack(side="right")
 
     time_label = tk.Label(
-        root, text="00:00.00",
-        font=("Consolas", 34, "bold"), bg="#1e1e2e", fg="#cdd6f4"
+        card, text="00:00.00",
+        font=("Consolas", 36, "bold"), bg=t["surface"], fg=t["text"]
     )
-    time_label.pack(pady=4)
+    time_label.pack(pady=(8, 10))
 
-    btn_frame = tk.Frame(root, bg="#1e1e2e")
-    btn_frame.pack(pady=6)
+    btn_frame = tk.Frame(card, bg=t["surface"])
+    btn_frame.pack(pady=4)
 
     def toggle_run():
         state["running"] = not state["running"]
         state["last_tick"] = time.monotonic()
         start_btn.config(text="Pause" if state["running"] else "Resume")
+        status_label.config(
+            text="\u25cf Running" if state["running"] else "\u25cf Paused",
+            fg=t["status"] if state["running"] else t["paused"]
+        )
 
     def add_lap():
         if state["elapsed"] <= 0:
             return
         lap_num = len(state["laps"]) + 1
-        lap_text = f"Lap {lap_num}: {_format_stopwatch(state['elapsed'])}"
+        lap_text = f"  Lap {lap_num:02d}   {_format_stopwatch(state['elapsed'])}"
         state["laps"].append(lap_text)
         lap_box.insert(0, lap_text)
 
@@ -281,30 +375,30 @@ def _run_stopwatch_gui():
         lap_box.delete(0, tk.END)
         time_label.config(text="00:00.00")
         start_btn.config(text="Start")
+        status_label.config(text="\u25cf Ready", fg=t["muted"])
 
-    start_btn = tk.Button(
-        btn_frame, text="Pause", width=8, command=toggle_run,
-        bg="#313244", fg="#cdd6f4", relief="flat", font=("Segoe UI", 10)
-    )
+    start_btn = _make_button(btn_frame, "Pause", toggle_run, primary=True, width=8)
     start_btn.pack(side="left", padx=4)
 
-    lap_btn = tk.Button(
-        btn_frame, text="Lap", width=8, command=add_lap,
-        bg="#313244", fg="#cdd6f4", relief="flat", font=("Segoe UI", 10)
-    )
+    lap_btn = _make_button(btn_frame, "Lap", add_lap, primary=False, width=8)
     lap_btn.pack(side="left", padx=4)
 
-    reset_btn = tk.Button(
-        btn_frame, text="Reset", width=8, command=reset_sw,
-        bg="#313244", fg="#cdd6f4", relief="flat", font=("Segoe UI", 10)
-    )
+    reset_btn = _make_button(btn_frame, "Reset", reset_sw, primary=False, width=8)
     reset_btn.pack(side="left", padx=4)
 
-    lap_box = tk.Listbox(
-        root, height=4, bg="#181825", fg="#cdd6f4",
-        relief="flat", font=("Consolas", 10), selectbackground="#313244"
+    lap_container = tk.Frame(
+        card, bg=t["bg"],
+        highlightbackground=t["border"], highlightthickness=1
     )
-    lap_box.pack(fill="x", padx=20, pady=(6, 10))
+    lap_container.pack(fill="both", expand=True, padx=18, pady=(10, 14))
+
+    lap_box = tk.Listbox(
+        lap_container, height=4, bg=t["bg"], fg=t["text"],
+        relief="flat", bd=0, highlightthickness=0,
+        font=("Consolas", 10), selectbackground=t["border"],
+        selectforeground=t["status"]
+    )
+    lap_box.pack(fill="both", expand=True, padx=4, pady=4)
 
     def tick():
         now = time.monotonic()
@@ -312,9 +406,17 @@ def _run_stopwatch_gui():
             state["elapsed"] += (now - state["last_tick"])
             time_label.config(text=_format_stopwatch(state["elapsed"]))
         state["last_tick"] = now
-        root.after(50, tick)
+        state["after_id"] = root.after(50, tick)
 
-    root.after(50, tick)
+    def on_close():
+        if state["after_id"] is not None:
+            root.after_cancel(state["after_id"])
+        root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", on_close)
+    state["after_id"] = root.after(50, tick)
+    if auto_close_ms is not None:
+        root.after(auto_close_ms, on_close)
     root.mainloop()
 
 

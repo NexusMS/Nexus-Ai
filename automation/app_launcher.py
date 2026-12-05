@@ -160,6 +160,18 @@ NOISE_APP_WORDS = {
     "helper", "repair", "remove", "log", "readme", "manual", "documentation"
 }
 
+APP_SEARCH_ALIASES = {
+    "vscode": "code",
+    "vs code": "code",
+    "visual studio code": "code",
+    "arduino": "arduino ide",
+    "ppt": "powerpoint",
+    "ms word": "word",
+    "ms excel": "excel"
+}
+
+_uwp_apps_cache = None
+
 
 def _is_noisy_name(stem, query_words):
     tokens = set(re.findall(r"[a-z0-9]+", stem.lower()))
@@ -240,23 +252,25 @@ def _search_registry_app_paths(query):
 
 
 def _search_uwp_apps(query, query_words):
-    try:
-        output = subprocess.check_output(
-            ["powershell", "-NoProfile", "-Command", "Get-StartApps | ConvertTo-Json -Compress"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-            timeout=5
-        ).strip()
-        if not output:
+    global _uwp_apps_cache
+    if _uwp_apps_cache is None:
+        try:
+            output = subprocess.check_output(
+                ["powershell", "-NoProfile", "-Command", "Get-StartApps | ConvertTo-Json -Compress"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=8
+            ).strip()
+            if not output:
+                _uwp_apps_cache = []
+            else:
+                items = json.loads(output)
+                _uwp_apps_cache = [items] if isinstance(items, dict) else items
+        except Exception:
             return None
-        items = json.loads(output)
-        if isinstance(items, dict):
-            items = [items]
-    except Exception:
-        return None
 
     best = None
-    for item in items:
+    for item in _uwp_apps_cache:
         app_name = item.get("Name", "")
         app_id = item.get("AppID", "")
         if not app_name or not app_id or _is_noisy_name(app_name, query_words):
@@ -273,6 +287,7 @@ def _search_uwp_apps(query, query_words):
 def _find_installed_app(name):
     """Searches Start Menu shortcuts, App Paths registry, PATH executables, and Store apps (never .log/.txt files)."""
     query = name.strip().lower()
+    query = APP_SEARCH_ALIASES.get(query, query)
     if not query:
         return None
     query_words = set(re.findall(r"[a-z0-9]+", query))
@@ -318,12 +333,22 @@ def _find_installed_app(name):
 
 def _launch_found_app(match, original_name):
     kind, target, label = match
+    # Fully detach stdio and console so Electron/CLI apps (Arduino IDE, Antigravity, VS Code, etc.) never print logs into Nexus
+    detached_flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    base_kwargs = {
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "stdin": subprocess.DEVNULL,
+        "close_fds": True
+    }
     if kind == "file":
-        os.startfile(target)
+        # Launch shortcuts via explorer.exe so Windows Shell spawns the app completely detached from Nexus's console
+        subprocess.Popen(["explorer.exe", target], creationflags=detached_flags, **base_kwargs)
     elif kind == "exe":
-        subprocess.Popen([target])
+        flags = subprocess.CREATE_NO_WINDOW if target.lower().endswith((".cmd", ".bat")) else detached_flags
+        subprocess.Popen([target], creationflags=flags, **base_kwargs)
     elif kind == "uwp":
-        subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{target}"])
+        subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{target}"], creationflags=detached_flags, **base_kwargs)
     print(f"Nexus: Launching {label or original_name}.")
 
 

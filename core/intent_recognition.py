@@ -315,8 +315,11 @@ def detect_utility_intent(user_input):
     if contains_phrase(text, "stopwatch"):
         return {"intent": "utility", "target": "start_stopwatch"}
 
-    # Timer (opens live Timer window)
-    if contains_phrase(text, "timer"):
+    # Timer (opens live Timer window) - supports variations like "timer", "timeset", "time set", "countdown"
+    has_timer_word = any(
+        contains_phrase(text, w) for w in ("timer", "timeset", "countdown", "alarm")
+    ) or bool(re.search(r"\b(?:time\s+set|set\s+(?:a\s+)?time)\b", text))
+    if has_timer_word:
         seconds = _extract_duration_seconds(text)
         if seconds > 0:
             return {"intent": "utility", "target": "start_timer", "seconds": seconds}
@@ -856,11 +859,25 @@ User request:
                 return unknown_result()
 
             if target == "set_volume":
+                # Prevent the LLM from copying the "50%" prompt example on unrelated commands
+                if not any(w in user_input.lower() for w in ("volume", "sound", "audio", "%", "percent")):
+                    return unknown_result()
                 try:
                     level = max(0, min(100, int(result.get("level"))))
                 except (TypeError, ValueError):
                     return unknown_result()
                 return {"intent": "system_control", "target": target, "level": level}
+
+            # Grounding checks for sensitive power/lock actions from LLM
+            lowered_input = user_input.lower()
+            required_hints = {
+                "lock_pc": ("lock",),
+                "sleep_pc": ("sleep",),
+                "restart_pc": ("restart", "reboot"),
+                "shutdown_pc": ("shutdown", "shut down", "turn off", "power off")
+            }
+            if target in required_hints and not any(h in lowered_input for h in required_hints[target]):
+                return unknown_result()
 
             return {"intent": "system_control", "target": target}
 
