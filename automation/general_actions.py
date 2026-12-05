@@ -13,15 +13,15 @@ def show_help():
   exit
 
 [ APPLICATIONS & WEBSITES ]
-  open <app or website>
-  close <running app>
+  open <app, website, or alias> (searches installed PC apps too)
+  close <running app> / quit <running app>
 
 [ WEB SEARCH ]
   search google for <query>
   search youtube for <query>
   search spotify for <query>
   search github for <query>
-  search <query>
+  search <query> (default is Google; also understands "... in youtube/spotify")
 
 [ DATE, TIME & WINDOWS CONTROLS ]
   time / date / date and time
@@ -34,9 +34,9 @@ def show_help():
 [ SCREENSHOT, TIMER, STOPWATCH & WEATHER ]
   click ss / take screenshot (saves to Pictures\Screenshots)
   click ss and copy / take screenshot and copy
-  start timer for <duration> (opens live timer window)
-  start stopwatch / stopwatch (opens live stopwatch window)
-  weather / weather in <city> (default is google)
+  start timer for <duration> / timeset for <duration> (opens live timer)
+  start stopwatch / stopwatch (opens live stopwatch)
+  weather / weather in <city>
 
 [ FILE MANAGEMENT ]
   list files in <folder>
@@ -66,6 +66,9 @@ def show_help():
   network info / wifi info / ip info / check internet
   os info
   python info
+
+[ AI CHAT ]
+  Ask any general question or natural-language command
 
 ===========================================
 """)
