@@ -218,10 +218,9 @@ def write_file(file_path, content, append=False):
             return False
 
         if not append and os.path.isfile(file_path) and os.path.getsize(file_path) > 0:
+            from core.ui_bridge import confirm_action
             full_path = os.path.abspath(file_path)
-            print(f"Nexus: {full_path} already exists and has content. Overwrite it?")
-            confirmation = input("Confirm (yes/no): ").lower().strip()
-            if confirmation != "yes":
+            if not confirm_action(f"Nexus: {full_path} already exists and has content. Overwrite it?"):
                 print("Nexus: Write cancelled.")
                 return False
 
@@ -367,13 +366,10 @@ def delete_file(file_path):
             return
 
         # Show full path so duplicate filenames in different folders aren't confused
+        from core.ui_bridge import confirm_action
         full_path = os.path.abspath(file_path)
 
-        print(f"Nexus: Are you sure you want to delete {full_path}?")
-
-        confirmation = input("Confirm (yes/no): ").lower().strip()
-
-        if confirmation == "yes":
+        if confirm_action(f"Nexus: Are you sure you want to delete {full_path}?"):
 
             os.remove(file_path)
 
@@ -401,11 +397,9 @@ def delete_folder(folder_path):
             print("Nexus: Folder doesn't exist.")
             return
 
+        from core.ui_bridge import confirm_action
         full_path = os.path.abspath(folder_path)
-        print(f"Nexus: Are you sure you want to delete folder {full_path} and all its contents?")
-        confirmation = input("Confirm (yes/no): ").lower().strip()
-
-        if confirmation == "yes":
+        if confirm_action(f"Nexus: Are you sure you want to delete folder {full_path} and all its contents?"):
             shutil.rmtree(folder_path)
             print("Nexus: Folder deleted successfully.")
             from ai.memory import record_episode

@@ -4,7 +4,7 @@ import os
 
 ASSISTANT_NAME = "Nexus"
 USER_NAME = "MS"
-VERSION = "1.2v"
+VERSION = "1.3v"
 
 # Ollama AI settings
 OLLAMA_URL = "http://localhost:11434/api/chat"

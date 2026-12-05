@@ -100,12 +100,13 @@ def run_custom_command(user_input):
         print("Nexus: Blocked — that command looks potentially destructive.")
         return
 
-    print(f"\nNexus: Here is what I can run:")
-    print(f"  What it does : {explanation}")
-    print(f"  Command      : {cmd}")
-    confirmation = input("Run this command? (yes/no): ").lower().strip()
-
-    if confirmation != "yes":
+    from core.ui_bridge import confirm_action
+    prompt_text = (
+        f"\nNexus: Here is what I can run:\n"
+        f"  What it does : {explanation}\n"
+        f"  Command      : {cmd}"
+    )
+    if not confirm_action(prompt_text, label="Run this command? (yes/no): "):
         print("Nexus: Cancelled — didn't run it.")
         return
 

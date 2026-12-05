@@ -185,15 +185,13 @@ def lock_pc():
 
 
 def sleep_pc(close_apps=False):
+    from core.ui_bridge import confirm_action
     prompt_msg = (
         "Nexus: Are you sure you want to close all apps and put your PC to sleep?"
         if close_apps
         else "Nexus: Are you sure you want to put your PC to sleep?"
     )
-    print(prompt_msg)
-    confirmation = input("Confirm (yes/no): ").lower().strip()
-
-    if confirmation != "yes":
+    if not confirm_action(prompt_msg):
         print("Nexus: Sleep cancelled.")
         return
 
@@ -209,10 +207,8 @@ def sleep_pc(close_apps=False):
 
 def close_all_apps_confirmed():
     """Asks for confirmation before closing all running user apps."""
-    print("Nexus: Are you sure you want to close all open user apps?")
-    confirmation = input("Confirm (yes/no): ").lower().strip()
-
-    if confirmation != "yes":
+    from core.ui_bridge import confirm_action
+    if not confirm_action("Nexus: Are you sure you want to close all open user apps?"):
         print("Nexus: Cancelled.")
         return
 
@@ -297,10 +293,8 @@ def close_all_apps():
 
 
 def restart_pc():
-    print("Nexus: Are you sure you want to close all apps and RESTART your PC?")
-    confirmation = input("Confirm (yes/no): ").lower().strip()
-
-    if confirmation != "yes":
+    from core.ui_bridge import confirm_action
+    if not confirm_action("Nexus: Are you sure you want to close all apps and RESTART your PC?"):
         print("Nexus: Restart cancelled.")
         return
 
@@ -314,10 +308,8 @@ def restart_pc():
 
 
 def shutdown_pc():
-    print("Nexus: Are you sure you want to close all apps and SHUT DOWN your PC?")
-    confirmation = input("Confirm (yes/no): ").lower().strip()
-
-    if confirmation != "yes":
+    from core.ui_bridge import confirm_action
+    if not confirm_action("Nexus: Are you sure you want to close all apps and SHUT DOWN your PC?"):
         print("Nexus: Shutdown cancelled.")
         return
 
