@@ -1,5 +1,6 @@
 # Nexus - Main Entry Point
 
+import sys
 from config import ASSISTANT_NAME, VERSION
 from core.command_handler import process_command
 
@@ -19,6 +20,9 @@ def start_nexus():
 
 # Only start the assistant loop when main.py is run directly (not when imported)
 if __name__ == "__main__":
+    if "--gui" in sys.argv:
+        from gui.app import launch_gui
+        raise SystemExit(launch_gui())
 
     start_nexus()
 

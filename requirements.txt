@@ -16,4 +16,7 @@ comtypes>=1.2.0
 Pillow>=10.0.0
 pywin32>=306
 
+# Desktop GUI (Nexus 1.3v UI)
+PySide6>=6.5.0
+
 
