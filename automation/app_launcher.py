@@ -121,15 +121,20 @@ def open_brave():
 
 
 # Website launcher
-def open_website(name):
+def open_website(name, background=False):
 
     if name not in websites:
         print("Nexus: I don't know that website yet.")
         return
 
     try:
+        prev_hwnd, before_hwnds = snapshot_window_state() if background else (0, set())
         webbrowser.open(websites[name])
-        print(f"Nexus: Opening {name.capitalize()}.")
+        if background:
+            minimize_opened_window(prev_hwnd, before_hwnds)
+            print(f"Nexus: Opening {name.capitalize()} in background.")
+        else:
+            print(f"Nexus: Opening {name.capitalize()}.")
     except Exception as error:
         print("Nexus: Couldn't open the website.")
         print("Error:", error)
@@ -331,7 +336,70 @@ def _find_installed_app(name):
     return candidates[0][1]
 
 
-def _launch_found_app(match, original_name):
+def snapshot_window_state():
+    """Captures current foreground window and all visible top-level HWNDs before launching something."""
+    try:
+        import win32gui
+        prev_hwnd = win32gui.GetForegroundWindow()
+        before_hwnds = set()
+
+        def _collect(hwnd, _):
+            if win32gui.IsWindowVisible(hwnd) and (win32gui.GetWindowText(hwnd) or "").strip():
+                before_hwnds.add(hwnd)
+
+        win32gui.EnumWindows(_collect, None)
+        return prev_hwnd, before_hwnds
+    except Exception:
+        return 0, set()
+
+
+def minimize_opened_window(prev_hwnd, before_hwnds, wait_seconds=4.0):
+    """Minimizes newly opened or focus-stealing windows and restores focus to prev_hwnd."""
+    try:
+        import win32con
+        import win32gui
+    except ImportError:
+        return
+
+    deadline = time.time() + wait_seconds
+    minimized_any = False
+
+    while time.time() < deadline:
+        current_hwnds = set()
+
+        def _collect(hwnd, _):
+            if win32gui.IsWindowVisible(hwnd) and (win32gui.GetWindowText(hwnd) or "").strip():
+                current_hwnds.add(hwnd)
+
+        win32gui.EnumWindows(_collect, None)
+
+        new_hwnds = current_hwnds - before_hwnds
+        fg = win32gui.GetForegroundWindow()
+
+        targets = set(new_hwnds)
+        if fg and prev_hwnd and fg != prev_hwnd:
+            targets.add(fg)
+
+        if targets:
+            for hwnd in targets:
+                if hwnd != prev_hwnd:
+                    try:
+                        win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)
+                        minimized_any = True
+                    except Exception:
+                        pass
+            if prev_hwnd:
+                try:
+                    win32gui.SetForegroundWindow(prev_hwnd)
+                except Exception:
+                    pass
+            if minimized_any:
+                return
+
+        time.sleep(0.25)
+
+
+def _launch_found_app(match, original_name, background=False):
     kind, target, label = match
     # Fully detach stdio and console so Electron/CLI apps (Arduino IDE, Antigravity, VS Code, etc.) never print logs into Nexus
     detached_flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
@@ -341,6 +409,12 @@ def _launch_found_app(match, original_name):
         "stdin": subprocess.DEVNULL,
         "close_fds": True
     }
+    if background and kind == "exe" and not target.lower().endswith((".cmd", ".bat")):
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 7  # SW_SHOWMINNOACTIVE
+        base_kwargs["startupinfo"] = si
+
     if kind == "file":
         # Launch shortcuts via explorer.exe so Windows Shell spawns the app completely detached from Nexus's console
         subprocess.Popen(["explorer.exe", target], creationflags=detached_flags, **base_kwargs)
@@ -349,10 +423,12 @@ def _launch_found_app(match, original_name):
         subprocess.Popen([target], creationflags=flags, **base_kwargs)
     elif kind == "uwp":
         subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{target}"], creationflags=detached_flags, **base_kwargs)
-    print(f"Nexus: Launching {label or original_name}.")
+
+    suffix = " in background" if background else ""
+    print(f"Nexus: Launching {label or original_name}{suffix}.")
 
 
-def open_app(name):
+def open_app(name, background=False):
 
     name = name.strip().lower()
 
@@ -361,15 +437,21 @@ def open_app(name):
 
     try:
         if name in apps:
+            prev_hwnd, before_hwnds = snapshot_window_state() if background else (0, set())
             apps[name]()
+            if background:
+                minimize_opened_window(prev_hwnd, before_hwnds)
 
         elif name in websites:
-            open_website(name)
+            open_website(name, background=background)
 
         else:
             match = _find_installed_app(name)
             if match:
-                _launch_found_app(match, name)
+                prev_hwnd, before_hwnds = snapshot_window_state() if background else (0, set())
+                _launch_found_app(match, name, background=background)
+                if background:
+                    minimize_opened_window(prev_hwnd, before_hwnds)
             else:
                 print(f"Nexus: App '{name}' not found.")
 
