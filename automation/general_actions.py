@@ -18,6 +18,7 @@ def show_help():
 [ APPLICATIONS & WEBSITES ]
   open <app, website, or alias> (add 'in background' to keep minimized)
   close <running app> / quit <running app>
+  close all apps
 
 [ WEB SEARCH ]
   search google for <query>
@@ -70,8 +71,13 @@ def show_help():
   os info
   python info
 
-[ AI CHAT ]
-  Ask any general question or natural-language command
+[ AI CHAT & SMART BRAIN ]
+  clear chat / new chat (reset short-term conversation memory)
+  remember <fact> / forget <keyword> / show memories
+  add task <task> / show tasks / mark <task> done / delete task <task>
+  save note <text> / show notes / delete note <note>
+  summarize <file> / explain what <file> does
+  Chain commands ("X and Y") or ask for any Windows task (Nexus builds a safe command & asks first)
 
 ===========================================
 """)

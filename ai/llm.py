@@ -3,20 +3,44 @@ import json
 import urllib.request
 import urllib.error
 
-from config import OLLAMA_URL, MODEL, REQUEST_TIMEOUT, SYSTEM_PROMPT
+from config import OLLAMA_URL, MODEL, REQUEST_TIMEOUT, SYSTEM_PROMPT, MAX_SHORT_TERM_TURNS
+from ai.memory import get_relevant_memory_context
+
+
+# Rolling short-term conversation buffer (RAM only; kept separate from classifier calls)
+_chat_history = []
+
+
+def clear_chat_history():
+    """Clears short-term conversation memory for the current session."""
+    _chat_history.clear()
+    print("Nexus: Cleared our current chat memory, fresh slate bro!")
+
+
+def get_chat_history():
+    """Returns a copy of the active short-term conversation turns."""
+    return list(_chat_history)
 
 
 # Sends a prompt to the local Ollama server.
 # When stream=True, prints tokens live as they arrive and returns the full text.
 # Set use_system_prompt=False for internal tasks like JSON intent classification.
-def ask_ai(message, stream=False, use_system_prompt=True):
+# Set use_history=True for multi-turn chat so Nexus remembers follow-up messages.
+def ask_ai(message, stream=False, use_system_prompt=True, use_history=False):
 
     messages = []
     if use_system_prompt and SYSTEM_PROMPT:
+        sys_content = SYSTEM_PROMPT
+        memory_ctx = get_relevant_memory_context(message)
+        if memory_ctx:
+            sys_content = f"{SYSTEM_PROMPT}\n\n{memory_ctx}"
         messages.append({
             "role": "system",
-            "content": SYSTEM_PROMPT
+            "content": sys_content
         })
+
+    if use_history and _chat_history:
+        messages.extend(_chat_history)
 
     messages.append({
         "role": "user",
@@ -40,26 +64,35 @@ def ask_ai(message, stream=False, use_system_prompt=True):
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
             if not stream:
                 result = json.loads(response.read().decode("utf-8"))
-                return result["message"]["content"]
+                reply = result["message"]["content"]
+            else:
+                # Read newline-delimited JSON chunks from Ollama as they stream in
+                chunks = []
+                for raw_line in response:
+                    line = raw_line.decode("utf-8").strip()
+                    if not line:
+                        continue
 
-            # Read newline-delimited JSON chunks from Ollama as they stream in
-            chunks = []
-            for raw_line in response:
-                line = raw_line.decode("utf-8").strip()
-                if not line:
-                    continue
+                    part = json.loads(line)
+                    token = part.get("message", {}).get("content", "")
+                    if token:
+                        print(token, end="", flush=True)
+                        chunks.append(token)
 
-                part = json.loads(line)
-                token = part.get("message", {}).get("content", "")
-                if token:
-                    print(token, end="", flush=True)
-                    chunks.append(token)
+                    if part.get("done"):
+                        break
 
-                if part.get("done"):
-                    break
+                print()
+                reply = "".join(chunks)
 
-            print()
-            return "".join(chunks)
+        if use_history and reply and not reply.startswith("Nexus AI:"):
+            _chat_history.append({"role": "user", "content": message})
+            _chat_history.append({"role": "assistant", "content": reply})
+            max_msgs = MAX_SHORT_TERM_TURNS * 2
+            if len(_chat_history) > max_msgs:
+                del _chat_history[:-max_msgs]
+
+        return reply
 
     # Handle connection failures (e.g. Ollama is not running)
     except urllib.error.URLError as error:

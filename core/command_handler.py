@@ -3,7 +3,21 @@
 
 import os
 import re
-from ai.llm import ask_ai
+from ai.llm import ask_ai, clear_chat_history
+from ai.brain import run_custom_command, analyze_file_with_ai
+from ai.memory import (
+    remember_fact,
+    forget_fact,
+    show_memories,
+    maybe_auto_remember,
+    add_task,
+    show_tasks,
+    complete_task,
+    delete_task,
+    add_note,
+    show_notes,
+    delete_note
+)
 from core.command_parser import normalize_command
 from core.intent_recognition import recognize_intent
 
@@ -21,6 +35,7 @@ from automation.system_controls import (
     unmute_volume,
     lock_pc,
     sleep_pc,
+    close_all_apps_confirmed,
     restart_pc,
     shutdown_pc
 )
@@ -74,6 +89,16 @@ from automation.file_manager import (
 commands = {
     "hello": say_hello,
     "help": show_help,
+    "clear chat": clear_chat_history,
+    "reset chat": clear_chat_history,
+    "new chat": clear_chat_history,
+    "my memory": show_memories,
+    "show memory": show_memories,
+    "show memories": show_memories,
+    "show tasks": show_tasks,
+    "my tasks": show_tasks,
+    "show notes": show_notes,
+    "my notes": show_notes,
     "time": show_time,
     "date": show_date,
     "date and time": show_date_and_time,
@@ -84,6 +109,7 @@ commands = {
     "unmute": unmute_volume,
     "lock": lock_pc,
     "lock pc": lock_pc,
+    "close all apps": close_all_apps_confirmed,
     "sleep": sleep_pc,
     "sleep pc": sleep_pc,
     "restart": restart_pc,
@@ -366,6 +392,24 @@ def process_command(command):
         show_weather(city)
         return True
 
+    # AI File Brain (summarize <existing file> / explain file <file> / analyze file <file>)
+
+    for ai_file_prefix in ("explain file ", "analyze file ", "analyse file "):
+        if command_lower.startswith(ai_file_prefix):
+            file_path = command[len(ai_file_prefix):].strip()
+            if file_path:
+                analyze_file_with_ai(file_path, command)
+            else:
+                print("Nexus: Please provide a file path to analyze.")
+            return True
+
+    for sum_prefix in ("summarize ", "summarise "):
+        if command_lower.startswith(sum_prefix):
+            candidate = command[len(sum_prefix):].strip().strip('"').strip("'")
+            if candidate and os.path.isfile(candidate):
+                analyze_file_with_ai(candidate, command)
+                return True
+
     # Write or append to a file: write file <path> with <text> / append to <path> with <text>
 
     for prefix, append_mode in (("write file ", False), ("append to ", True)):
@@ -451,7 +495,7 @@ def process_command(command):
     if normalized.startswith(close_commands):
 
         app_name = normalized.split(" ", 1)[1].strip()
-        if app_name and not set(app_name.split()).intersection({"pc", "computer", "laptop", "system", "screen", "stopwatch", "timer"}):
+        if app_name and not set(app_name.split()).intersection({"pc", "computer", "laptop", "system", "screen", "stopwatch", "timer", "all", "everything", "and"}):
             close_app(app_name)
             return True
 
@@ -492,13 +536,28 @@ def process_command(command):
     print("\nNexus: Understanding your request...")
 
     result = recognize_intent(command)
+    _execute_intent_result(result, command)
+    return True
 
+
+def _execute_intent_result(result, command):
+    """Executes a single classified intent dict (or a multi_step plan)."""
     if not isinstance(result, dict):
         print("Nexus: Invalid intent response.")
-        return True
+        return
 
     intent = result.get("intent")
     target = result.get("target")
+
+    if intent == "multi_step":
+
+        steps = result.get("steps", [])
+        if not isinstance(steps, list) or not steps:
+            print("Nexus: Couldn't plan those steps.")
+            return
+        for step in steps:
+            _execute_intent_result(step, command)
+        return
 
     if intent == "open_app":
 
@@ -519,7 +578,7 @@ def process_command(command):
 
         if not isinstance(target, str):
             print("Nexus: Please specify what system information you need.")
-            return True
+            return
 
         analyze_system_info(command, target.lower().strip())
 
@@ -602,14 +661,16 @@ def process_command(command):
             "volume_down": volume_down,
             "mute_volume": mute_volume,
             "unmute_volume": unmute_volume,
+            "close_all_apps": close_all_apps_confirmed,
             "lock_pc": lock_pc,
-            "sleep_pc": sleep_pc,
             "restart_pc": restart_pc,
             "shutdown_pc": shutdown_pc
         }
 
         if target == "set_volume":
             set_volume(result.get("level"))
+        elif target == "sleep_pc":
+            sleep_pc(close_apps=bool(result.get("close_apps", False)))
         elif target in control_actions:
             control_actions[target]()
         else:
@@ -630,15 +691,47 @@ def process_command(command):
 
         show_weather(target if isinstance(target, str) else None)
 
+    elif intent == "custom_command":
+
+        run_custom_command(target if isinstance(target, str) and target.strip() else command)
+
+    elif intent == "memory":
+
+        action = result.get("action")
+        mem_actions = {
+            "clear_chat": lambda _t: clear_chat_history(),
+            "show_memories": lambda _t: show_memories(),
+            "remember": remember_fact,
+            "forget": forget_fact,
+            "add_task": add_task,
+            "show_tasks": lambda _t: show_tasks(),
+            "complete_task": complete_task,
+            "delete_task": delete_task,
+            "add_note": add_note,
+            "show_notes": lambda _t: show_notes(),
+            "delete_note": delete_note
+        }
+        if action in mem_actions:
+            mem_actions[action](target if isinstance(target, str) else "")
+        else:
+            print("Nexus: Unsupported memory action.")
+
+    elif intent == "file_ai":
+
+        if isinstance(target, str) and target.strip():
+            analyze_file_with_ai(target.strip(), result.get("question", command))
+        else:
+            print("Nexus: Please specify which file you want me to explain.")
+
     elif intent == "general_question":
 
+        # Auto-save durable personal facts while ignoring temporary questions
+        maybe_auto_remember(target)
         print("\nNexus: Thinking...")
-        # Stream the AI's answer live as tokens arrive
+        # Stream the AI's answer live as tokens arrive, using short-term + long-term memory
         print("\nNexus: ", end="", flush=True)
-        ask_ai(target, stream=True)
+        ask_ai(target, stream=True, use_history=True)
 
     else:
 
         print("Nexus: Sorry, I couldn't understand that request.")
-
-    return True

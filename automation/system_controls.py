@@ -184,19 +184,39 @@ def lock_pc():
         print(f"Nexus: Couldn't lock your PC: {error}")
 
 
-def sleep_pc():
-    print("Nexus: Are you sure you want to put your PC to sleep?")
+def sleep_pc(close_apps=False):
+    prompt_msg = (
+        "Nexus: Are you sure you want to close all apps and put your PC to sleep?"
+        if close_apps
+        else "Nexus: Are you sure you want to put your PC to sleep?"
+    )
+    print(prompt_msg)
     confirmation = input("Confirm (yes/no): ").lower().strip()
 
     if confirmation != "yes":
         print("Nexus: Sleep cancelled.")
         return
 
+    if close_apps:
+        close_all_apps()
+
     try:
         print("Nexus: Putting your PC to sleep...")
         ctypes.windll.powrprof.SetSuspendState(0, 1, 0)
     except Exception as error:
         print(f"Nexus: Couldn't put your PC to sleep: {error}")
+
+
+def close_all_apps_confirmed():
+    """Asks for confirmation before closing all running user apps."""
+    print("Nexus: Are you sure you want to close all open user apps?")
+    confirmation = input("Confirm (yes/no): ").lower().strip()
+
+    if confirmation != "yes":
+        print("Nexus: Cancelled.")
+        return
+
+    close_all_apps()
 
 
 # Windows system/shell processes that must NEVER be terminated before shutdown/restart

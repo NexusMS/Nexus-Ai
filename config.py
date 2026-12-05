@@ -4,7 +4,7 @@ import os
 
 ASSISTANT_NAME = "Nexus"
 USER_NAME = "MS"
-VERSION = "1.1"
+VERSION = "1.2"
 
 # Ollama AI settings
 OLLAMA_URL = "http://localhost:11434/api/chat"
@@ -13,6 +13,10 @@ REQUEST_TIMEOUT = 120
 
 # Folder where screenshots are saved (visible in File Manager / Pictures\Screenshots)
 SCREENSHOTS_DIR = os.path.join(os.path.expanduser("~"), "Pictures", "Screenshots")
+
+# Memory settings
+MEMORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "nexus_memory.json")
+MAX_SHORT_TERM_TURNS = 12
 
 # Your saved Spotify playlists (paste your playlist link from Spotify Share -> Copy link to playlist)
 SPOTIFY_PLAYLISTS = {
