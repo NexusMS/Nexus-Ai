@@ -20,7 +20,7 @@ MAX_SHORT_TERM_TURNS = 12
 
 # Your saved Spotify playlists (paste your playlist link from Spotify Share -> Copy link to playlist)
 SPOTIFY_PLAYLISTS = {
-    "ms":    "https://open.spotify.com/playlist/7B9Sp6EyYpU0dmCXL74WRS?si=vm2cUusWSB-VMAmWV8tQ7Q",
+    "saya":  "https://open.spotify.com/playlist/7B9Sp6EyYpU0dmCXL74WRS?si=AFpmmq_lQvy5CHtMiqLfuQ", 
     "beats": "https://open.spotify.com/playlist/1JUFLzbTVdPyFLhXZuXjhi?si=AchxT2DOSBSvUqEtdZeKJA",
     "peace": "https://open.spotify.com/playlist/2Q1vVLmSfeWt4ZFtyM0cnK?si=0-eyWjsaQSeKBGb7tgkYDg",
     "hs":    "https://open.spotify.com/playlist/5O4DJvb0OuokGwUHkRsr2t?si=Hw05E7B7To-Vf3doXslBig"

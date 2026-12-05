@@ -167,11 +167,17 @@ SUFFIX_SEARCH_PATTERN = re.compile(
     re.IGNORECASE
 )
 PREFIX_ENGINE_SEARCH_PATTERN = re.compile(
-    rf"^(?:(?:please|can you|could you|would you)\s+)*(?:search|look up)\s+(?:in|on)\s+({ENGINE_PATTERN})\s+(?:for\s+)?(.+)$",
+    rf"^(?:(?:please|can you|could you|would you)\s+)*(?:search|look up)\s+(?:(?:in|on)\s+)?({ENGINE_PATTERN})\s+(?:for\s+)?(.+)$",
     re.IGNORECASE
 )
 PLAYLIST_PATTERN = re.compile(
     r"^(?:(?:please|can you|could you|would you)\s+)*(?:play|start)\s+(.+?)(?:\s+on\s+spotify)?$",
+    re.IGNORECASE
+)
+
+
+AND_PLAY_SUFFIX_PATTERN = re.compile(
+    r"\s+and\s+(?:play|start)(?:\s+(?:it|first(?:\s+playlist)?))?$",
     re.IGNORECASE
 )
 
@@ -181,6 +187,12 @@ def detect_web_search_intent(user_input):
     cleaned = user_input.strip().rstrip("?!.")
     cleaned, background = _strip_background_phrase(cleaned)
 
+    and_play = False
+    play_match = AND_PLAY_SUFFIX_PATTERN.search(cleaned)
+    if play_match:
+        and_play = True
+        cleaned = cleaned[:play_match.start()].strip()
+
     match = COMPOUND_SEARCH_PATTERN.search(cleaned)
     if match:
         engine = SEARCH_ENGINE_ALIASES[match.group(1).lower()]
@@ -188,7 +200,7 @@ def detect_web_search_intent(user_input):
         query = match.group(3).strip()
         if query:
             result = {"intent": "web_search", "engine": engine, "target": query}
-            if engine == "spotify" and verb in ("play", "start"):
+            if engine == "spotify" and (verb in ("play", "start") or and_play):
                 result["play"] = True
             if background:
                 result["background"] = True
@@ -201,7 +213,7 @@ def detect_web_search_intent(user_input):
         engine = SEARCH_ENGINE_ALIASES[match.group(3).lower()]
         if query:
             result = {"intent": "web_search", "engine": engine, "target": query}
-            if engine == "spotify" and verb == "play":
+            if engine == "spotify" and (verb == "play" or and_play):
                 result["play"] = True
             if background:
                 result["background"] = True
@@ -213,6 +225,8 @@ def detect_web_search_intent(user_input):
         query = match.group(2).strip()
         if query:
             result = {"intent": "web_search", "engine": engine, "target": query}
+            if engine == "spotify" and and_play:
+                result["play"] = True
             if background:
                 result["background"] = True
             return result
@@ -1066,9 +1080,15 @@ User request:
             if not raw_target:
                 return unknown_result()
 
-            # Prevent the LLM from turning statements ("my favorite spotify playlist is MS") into searches
-            search_verbs = ("search", "find", "look up", "google", "play", "open", "show", "watch", "listen", "check")
-            if not any(contains_phrase(user_input.lower(), v) for v in search_verbs):
+            # Require either an explicit search verb ("search", "find", "look up", "google", "watch")
+            # OR an explicit platform name ("youtube", "yt", "spotify", "github", "google") so casual
+            # phrases like "wanna play a game" or "start a project" never open YouTube/Spotify.
+            lowered_in = user_input.lower()
+            explicit_search_verbs = ("search", "find", "look up", "google", "watch")
+            explicit_platforms = ("youtube", "yt", "spotify", "github", "google")
+            has_search_verb = any(contains_phrase(lowered_in, v) for v in explicit_search_verbs)
+            has_platform = any(contains_phrase(lowered_in, p) for p in explicit_platforms)
+            if not (has_search_verb or has_platform):
                 return _chat_or_unknown()
 
             engine = result.get("engine", "google")

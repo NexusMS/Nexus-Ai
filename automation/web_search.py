@@ -84,7 +84,7 @@ def _find_spotify_window():
     return found[0] if found else None
 
 
-def _find_play_button_rect(hwnd):
+def _find_play_button_rect(hwnd, prefer_named=False):
     """Uses Windows UI Automation to locate the Spotify Play button's screen coordinates."""
     import comtypes
     import comtypes.client
@@ -113,8 +113,9 @@ def _find_play_button_rect(hwnd):
         btn = buttons.GetElement(i)
         name = (btn.CurrentName or "").strip()
         name_lower = name.lower()
-        # Match "Play" or "Play <Playlist Name>" (skip "Play on...", "Playing", "Previous", etc.)
-        if name_lower == "play" or (name_lower.startswith("play ") and not name_lower.startswith("play on ")):
+        is_named_play = name_lower.startswith("play ") and not name_lower.startswith("play on ")
+        # On search results, prefer a named card button ("Play Lofi Beats") over the bottom bar "Play"
+        if is_named_play or (not prefer_named and name_lower == "play"):
             rect = btn.CurrentBoundingRectangle
             width = rect.right - rect.left
             height = rect.bottom - rect.top
@@ -135,7 +136,7 @@ def _click_screen_point(x, y):
     ctypes.windll.user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
 
 
-def _click_spotify_play(timeout=12):
+def _click_spotify_play(timeout=12, prefer_named=False):
     """Waits for the Spotify window/page to load and clicks its Play button."""
     import win32con
     import win32gui
@@ -152,7 +153,7 @@ def _click_spotify_play(timeout=12):
                 pass
 
             try:
-                rect = _find_play_button_rect(hwnd)
+                rect = _find_play_button_rect(hwnd, prefer_named=prefer_named)
             except Exception:
                 rect = None
 
@@ -168,8 +169,41 @@ def _click_spotify_play(timeout=12):
     return False
 
 
+def _open_and_autoplay_spotify(url, label, background=False, prefer_named=False):
+    """Opens a Spotify URL, clicks Play, and minimizes if background=True."""
+    prev_hwnd, before_hwnds = snapshot_window_state() if background else (0, set())
+    webbrowser.open(url)
+    print(f"Nexus: Opening Spotify for '{label}'... waiting to press Play.")
+    clicked = _click_spotify_play(prefer_named=prefer_named)
+
+    if background:
+        if clicked:
+            time.sleep(0.15)
+        hwnd = _find_spotify_window()
+        if hwnd:
+            try:
+                import win32con
+                import win32gui
+                win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)
+            except Exception:
+                pass
+        minimize_opened_window(prev_hwnd, before_hwnds, wait_seconds=1.0)
+        if prev_hwnd:
+            try:
+                import win32gui
+                win32gui.SetForegroundWindow(prev_hwnd)
+            except Exception:
+                pass
+
+    if clicked:
+        suffix = " in background" if background else ""
+        print(f"Nexus: Playing '{label}' on Spotify{suffix}.")
+    else:
+        print("Nexus: Opened Spotify, but couldn't auto-click Play (click Play once in Spotify).")
+
+
 def play_spotify(query, background=False):
-    """Opens a saved Spotify playlist from config.py and clicks Play, or searches Spotify if no link is saved."""
+    """Opens a saved Spotify playlist or searches Spotify and clicks Play on the first result."""
     raw = query.strip()
     cleaned = re.sub(r"^(?:my|the)\s+", "", raw, flags=re.IGNORECASE).strip()
     playlist_key = re.sub(r"\s+(?:playlist|songs|music)$", "", cleaned, flags=re.IGNORECASE).strip().lower()
@@ -177,40 +211,21 @@ def play_spotify(query, background=False):
     saved_url = SPOTIFY_PLAYLISTS.get(playlist_key, "").strip()
     if saved_url:
         try:
-            prev_hwnd, before_hwnds = snapshot_window_state() if background else (0, set())
-            webbrowser.open(saved_url)
-            print(f"Nexus: Opening your '{playlist_key}' Spotify playlist... waiting to press Play.")
-            clicked = _click_spotify_play()
-            if background:
-                if clicked:
-                    time.sleep(0.15)
-                hwnd = _find_spotify_window()
-                if hwnd:
-                    try:
-                        import win32con
-                        import win32gui
-                        win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)
-                    except Exception:
-                        pass
-                minimize_opened_window(prev_hwnd, before_hwnds, wait_seconds=1.0)
-                if prev_hwnd:
-                    try:
-                        import win32gui
-                        win32gui.SetForegroundWindow(prev_hwnd)
-                    except Exception:
-                        pass
-
-            if clicked:
-                suffix = " in background" if background else ""
-                print(f"Nexus: Playing your '{playlist_key}' Spotify playlist{suffix}.")
-            else:
-                print("Nexus: Opened your playlist, but couldn't auto-click Play (click Play once in Spotify).")
+            _open_and_autoplay_spotify(saved_url, playlist_key, background=background, prefer_named=False)
         except Exception as error:
             print("Nexus: Couldn't open your Spotify playlist.")
             print("Error:", error)
         return
 
     search_term = playlist_key or cleaned or raw
-    search_web("spotify", search_term, background=background)
-    if playlist_key in SPOTIFY_PLAYLISTS or "playlist" in raw.lower():
-        print(f"Nexus: Tip: Paste your '{playlist_key}' playlist URL into SPOTIFY_PLAYLISTS in config.py to open it directly.")
+    encoded = urllib.parse.quote(search_term)
+    search_url = (
+        f"https://open.spotify.com/search/{encoded}/playlists"
+        if "playlist" in raw.lower()
+        else f"https://open.spotify.com/search/{encoded}"
+    )
+    try:
+        _open_and_autoplay_spotify(search_url, search_term, background=background, prefer_named=True)
+    except Exception as error:
+        print("Nexus: Couldn't open Spotify search.")
+        print("Error:", error)

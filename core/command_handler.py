@@ -463,7 +463,7 @@ def process_command(command):
     )
 
     for prefix, search_fn in explicit_search_prefixes:
-        if command_lower.startswith(prefix):
+        if command_lower.startswith(prefix) and " and " not in command_lower:
             query = command[len(prefix):].strip()
             if query:
                 search_fn(query)
@@ -523,9 +523,15 @@ def process_command(command):
             open_app(app_name, background=background)
             return True
 
-        # For direct app launch commands (e.g. "open vlc"), search installed PC apps directly
-        words = set(app_name.split())
-        if app_name and not words.intersection({"my", "the", "website", "site", "web", "and", "in", "on", "stopwatch"}):
+        # For direct short app launch commands (e.g. "open vlc"), search installed PC apps directly;
+        # longer/natural phrases (like "start timer for 5 mins" or "start MS playlist") fall through to AI/rules.
+        words = app_name.split()
+        non_app_words = {
+            "my", "the", "a", "an", "to", "for", "with", "from", "about",
+            "website", "site", "web", "and", "in", "on",
+            "stopwatch", "timer", "playlist", "music", "song", "songs"
+        }
+        if app_name and len(words) <= 2 and not set(words).intersection(non_app_words):
             open_app(app_name, background=background)
             return True
 
