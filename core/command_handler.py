@@ -2,12 +2,13 @@
 # Nexus - Command Handler
 
 import os
+import re
 from ai.llm import ask_ai
 from core.command_parser import normalize_command
 from core.intent_recognition import recognize_intent
 
 from automation.app_launcher import open_app, close_app, apps, websites, aliases
-from automation.web_search import search_web, search_google, search_youtube, search_spotify, search_github
+from automation.web_search import search_web, search_google, search_youtube, search_spotify, search_github, play_spotify
 from automation.system_controls import (
     show_time,
     show_date,
@@ -241,7 +242,7 @@ Actual system information:
 
     # Stream the AI's system analysis live as tokens arrive
     print("\nNexus: ", end="", flush=True)
-    ask_ai(prompt, stream=True)
+    ask_ai(prompt, stream=True, use_system_prompt=False)
 
 
 # ==============================
@@ -465,17 +466,23 @@ def process_command(command):
             return True
 
         app_name = normalized.split(" ", 1)[1].strip()
+        bg_match = re.search(r"\s+(?:in\s+(?:the\s+)?background|on\s+(?:the\s+)?background|minimized)(?:\s+it)?$", app_name)
+        background = False
+        if bg_match:
+            background = True
+            app_name = app_name[:bg_match.start()].strip()
+
         resolved_name = aliases.get(app_name, app_name)
 
         # Launch immediately for known apps/websites; let indirect phrases (e.g. "open my email") fall through to AI
         if resolved_name in apps or resolved_name in websites:
-            open_app(app_name)
+            open_app(app_name, background=background)
             return True
 
         # For direct app launch commands (e.g. "open vlc"), search installed PC apps directly
         words = set(app_name.split())
         if app_name and not words.intersection({"my", "the", "website", "site", "web", "and", "in", "on", "stopwatch"}):
-            open_app(app_name)
+            open_app(app_name, background=background)
             return True
 
     # ==============================
@@ -497,7 +504,7 @@ def process_command(command):
 
         if isinstance(target, str) and target.strip():
             # open_app() already prints the launch/open status message
-            open_app(target)
+            open_app(target, background=bool(result.get("background", False)))
         else:
             print("Nexus: Please specify an application.")
 
@@ -575,8 +582,12 @@ def process_command(command):
     elif intent == "web_search":
 
         engine = result.get("engine", "google")
+        bg = bool(result.get("background", False))
         if isinstance(target, str) and target.strip():
-            search_web(engine, target.strip())
+            if engine == "spotify" and result.get("play"):
+                play_spotify(target.strip(), background=bg)
+            else:
+                search_web(engine, target.strip(), background=bg)
         else:
             print("Nexus: Please specify what you want to search for.")
 

@@ -3,21 +3,29 @@ import json
 import urllib.request
 import urllib.error
 
-from config import OLLAMA_URL, MODEL, REQUEST_TIMEOUT
+from config import OLLAMA_URL, MODEL, REQUEST_TIMEOUT, SYSTEM_PROMPT
 
 
 # Sends a prompt to the local Ollama server.
 # When stream=True, prints tokens live as they arrive and returns the full text.
-def ask_ai(message, stream=False):
+# Set use_system_prompt=False for internal tasks like JSON intent classification.
+def ask_ai(message, stream=False, use_system_prompt=True):
+
+    messages = []
+    if use_system_prompt and SYSTEM_PROMPT:
+        messages.append({
+            "role": "system",
+            "content": SYSTEM_PROMPT
+        })
+
+    messages.append({
+        "role": "user",
+        "content": message
+    })
 
     data = {
         "model": MODEL,
-        "messages": [
-            {
-                "role": "user",
-                "content": message
-            }
-        ],
+        "messages": messages,
         "stream": stream
     }
 

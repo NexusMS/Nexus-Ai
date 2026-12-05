@@ -141,45 +141,88 @@ SEARCH_ENGINE_ALIASES = {
 
 ENGINE_PATTERN = r"youtube|yt|spotify|google|github"
 
+BACKGROUND_SUFFIX_PATTERN = re.compile(
+    r"\s+(?:in\s+(?:the\s+)?background|on\s+(?:the\s+)?background|minimized)(?:\s+it)?$",
+    re.IGNORECASE
+)
+
+
+def _strip_background_phrase(text):
+    """Detects and removes trailing 'in background' / 'minimized' phrases."""
+    match = BACKGROUND_SUFFIX_PATTERN.search(text.strip())
+    if match:
+        return text[:match.start()].strip(), True
+    return text.strip(), False
+
+
 # Natural web search patterns (compound open+search, "search X in/on Y", "search on Y for X")
 COMPOUND_SEARCH_PATTERN = re.compile(
-    rf"\b(?:open|launch|go to|visit)\s+({ENGINE_PATTERN})\b.*?\band\s+(?:search|find|look up|play)\s+(?:for\s+)?(.+)",
+    rf"\b(?:open|launch|go to|visit)\s+({ENGINE_PATTERN})\b.*?\band\s+(search|find|look up|play|start)\s+(?:for\s+)?(.+)",
     re.IGNORECASE
 )
 SUFFIX_SEARCH_PATTERN = re.compile(
-    rf"^(?:(?:please|can you|could you|would you)\s+)*(?:search|find|look up)\s+(?:for\s+)?(.+?)\s+(?:in|on)\s+({ENGINE_PATTERN})(?:\s+(?:website|site|web|app))?$",
+    rf"^(?:(?:please|can you|could you|would you)\s+)*(search|find|look up|play)\s+(?:for\s+)?(.+?)\s+(?:in|on)\s+({ENGINE_PATTERN})(?:\s+(?:website|site|web|app))?$",
     re.IGNORECASE
 )
 PREFIX_ENGINE_SEARCH_PATTERN = re.compile(
     rf"^(?:(?:please|can you|could you|would you)\s+)*(?:search|look up)\s+(?:in|on)\s+({ENGINE_PATTERN})\s+(?:for\s+)?(.+)$",
     re.IGNORECASE
 )
+PLAYLIST_PATTERN = re.compile(
+    r"^(?:(?:please|can you|could you|would you)\s+)*(?:play|start)\s+(.+?)(?:\s+on\s+spotify)?$",
+    re.IGNORECASE
+)
 
 
 def detect_web_search_intent(user_input):
-    """Detects natural-language web search requests like 'search robot videos in youtube' or 'open spotify and search lofi'."""
+    """Detects natural-language web search and Spotify play/playlist requests."""
     cleaned = user_input.strip().rstrip("?!.")
+    cleaned, background = _strip_background_phrase(cleaned)
 
     match = COMPOUND_SEARCH_PATTERN.search(cleaned)
     if match:
         engine = SEARCH_ENGINE_ALIASES[match.group(1).lower()]
-        query = match.group(2).strip()
+        verb = match.group(2).lower()
+        query = match.group(3).strip()
         if query:
-            return {"intent": "web_search", "engine": engine, "target": query}
+            result = {"intent": "web_search", "engine": engine, "target": query}
+            if engine == "spotify" and verb in ("play", "start"):
+                result["play"] = True
+            if background:
+                result["background"] = True
+            return result
 
     match = SUFFIX_SEARCH_PATTERN.match(cleaned)
     if match:
-        query = match.group(1).strip()
-        engine = SEARCH_ENGINE_ALIASES[match.group(2).lower()]
+        verb = match.group(1).lower()
+        query = match.group(2).strip()
+        engine = SEARCH_ENGINE_ALIASES[match.group(3).lower()]
         if query:
-            return {"intent": "web_search", "engine": engine, "target": query}
+            result = {"intent": "web_search", "engine": engine, "target": query}
+            if engine == "spotify" and verb == "play":
+                result["play"] = True
+            if background:
+                result["background"] = True
+            return result
 
     match = PREFIX_ENGINE_SEARCH_PATTERN.match(cleaned)
     if match:
         engine = SEARCH_ENGINE_ALIASES[match.group(1).lower()]
         query = match.group(2).strip()
         if query:
-            return {"intent": "web_search", "engine": engine, "target": query}
+            result = {"intent": "web_search", "engine": engine, "target": query}
+            if background:
+                result["background"] = True
+            return result
+
+    match = PLAYLIST_PATTERN.match(cleaned)
+    if match and "playlist" in cleaned.lower():
+        query = match.group(1).strip()
+        if query:
+            result = {"intent": "web_search", "engine": "spotify", "target": query, "play": True}
+            if background:
+                result["background"] = True
+            return result
 
     return None
 
@@ -376,6 +419,36 @@ def detect_close_app_intent(user_input):
             return {"intent": "close_app", "target": app_name}
 
     return None
+
+
+KNOWN_SHORT_SLANG = {
+    "fr", "ngl", "wsp", "ty", "gn", "gm", "brb", "idk", "smh", "tbh",
+    "nvm", "wyd", "hru", "omg", "btw", "fyi", "gg", "ggs", "bro", "k", "ok", "hi", "yo"
+}
+
+
+def is_gibberish(text):
+    """Returns True for obvious nonsense/keyboard-smash, False for real words or slang."""
+    cleaned = text.strip().lower()
+    if not cleaned or not re.search(r"[a-z]", cleaned):
+        return True
+
+    words = re.findall(r"[a-z]+", cleaned)
+    if not words:
+        return True
+
+    for word in words:
+        if word in KNOWN_SHORT_SLANG:
+            return False
+        if "asdf" in word or "qwer" in word or "zxcv" in word:
+            continue
+        if len(word) >= 5 and not re.search(r"[aeiouy]", word):
+            continue
+        if re.search(r"[bcdfghjklmnpqrstvwxz]{6,}", word):
+            continue
+        return False
+
+    return True
 
 
 def unknown_result():
@@ -594,6 +667,16 @@ def recognize_intent(user_input):
         if DEFINITION_START.match(text.strip().replace("\u2019", "'")):
             return {"intent": "general_question", "target": user_input.strip()}
 
+        # Casual greetings & small talk ("hey bro wsp", "yo", "im bored", "thanks") go straight to chat
+        casual_pattern = re.compile(
+            r"^(?:hey|hi|hello|yo|sup|wsp|wassup|what'?s up|how are you|how r u|hru|"
+            r"how'?s it going|gm|gn|good morning|good afternoon|good evening|good night|"
+            r"thanks|thank you|ty|bro|brother|i'?m bored|who are you|what'?s my name)\b",
+            re.IGNORECASE
+        )
+        if casual_pattern.match(text.strip().replace("\u2019", "'")):
+            return {"intent": "general_question", "target": user_input.strip()}
+
     available_apps = ", ".join(sorted(apps.keys()))
     available_websites = ", ".join(sorted(websites.keys()))
     available_aliases = ", ".join(f"{k}={v}" for k, v in sorted(aliases.items()))
@@ -616,7 +699,7 @@ Classify the user's request using ONLY these intents:
    Put the application name in "target" (for example, "close discord" -> "discord").
 
 3. general_question
-   User asks a general question or requests an explanation.
+   User greets you, makes casual conversation (like "hey bro wsp"), asks a general question, or requests an explanation.
 
 3. system_info
    User asks about their local PC, hardware, Windows,
@@ -706,7 +789,7 @@ User request:
 """
 
     try:
-        response = ask_ai(prompt)
+        response = ask_ai(prompt, use_system_prompt=False)
     except Exception:
         # Ollama not running, timeout, dropped connection, or any other
         # unexpected AI failure: treat it as "could not classify"
@@ -718,28 +801,30 @@ User request:
     if response.startswith("Nexus AI:"):
         return unknown_result()
 
+    def _chat_or_unknown():
+        if is_gibberish(user_input):
+            return unknown_result()
+        return {"intent": "general_question", "target": user_input.strip()}
+
     try:
         # Extract JSON safely even if the model wrote prose or extra '{' characters before it
         result = extract_json_object(response)
 
         if not isinstance(result, dict):
-            return unknown_result()
+            return _chat_or_unknown()
 
         intent = result.get("intent")
         raw_target = result.get("target")
 
-        if not isinstance(intent, str):
-            return unknown_result()
-
-        if not isinstance(raw_target, str):
-            return unknown_result()
+        if not isinstance(intent, str) or not isinstance(raw_target, str):
+            return _chat_or_unknown()
 
         intent = intent.strip().lower()
         raw_target = raw_target.strip()
         target = raw_target.lower()
 
         if intent == "unknown":
-            return unknown_result()
+            return _chat_or_unknown()
 
         # SYSTEM INFORMATION VALIDATION
         if intent == "system_info":
@@ -926,6 +1011,8 @@ User request:
         if intent == "open_app":
 
             valid_targets = set(apps) | set(websites)
+            _, wants_background = _strip_background_phrase(user_input)
+            bg_flag = bool(result.get("background", False)) or wants_background
 
             if target in valid_targets:
                 # Accept direct names, aliases, and common indirect hint words
@@ -948,14 +1035,16 @@ User request:
 
                 return {
                     "intent": "open_app",
-                    "target": target
+                    "target": target,
+                    "background": bg_flag
                 }
 
             # Allow any installed PC app name mentioned in the request (never file paths like .log/.txt)
             if target and "." not in target and re.search(rf"(?<!\w){re.escape(target)}(?!\w)", user_input.lower()):
                 return {
                     "intent": "open_app",
-                    "target": target
+                    "target": target,
+                    "background": bg_flag
                 }
 
             return unknown_result()

@@ -1,6 +1,9 @@
 
+from config import USER_NAME
+
+
 def say_hello():
-    print("Nexus: Hello! How can I help you?")
+    print(f"Nexus: Yo {USER_NAME}! What's good bro, what are we working on today?")
 
 
 def show_help():
@@ -13,7 +16,7 @@ def show_help():
   exit
 
 [ APPLICATIONS & WEBSITES ]
-  open <app, website, or alias> (searches installed PC apps too)
+  open <app, website, or alias> (add 'in background' to keep minimized)
   close <running app> / quit <running app>
 
 [ WEB SEARCH ]
