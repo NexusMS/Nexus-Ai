@@ -2,7 +2,29 @@ import os
 import shutil
 from datetime import datetime
 
+
+def resolve_user_path(path_str):
+    """Normalizes any user-supplied path (quotes, ~, %ENV%, or Desktop/Downloads/Documents shortcuts)."""
+    if not isinstance(path_str, str):
+        return ""
+    cleaned = path_str.strip().strip('"').strip("'").strip()
+    if not cleaned:
+        return ""
+
+    expanded = os.path.expandvars(os.path.expanduser(cleaned))
+    lower = expanded.lower()
+    if not os.path.isabs(expanded) and not os.path.exists(expanded):
+        for folder in ("desktop", "downloads", "documents", "pictures", "music", "videos"):
+            if lower == folder or lower.startswith(folder + "/") or lower.startswith(folder + "\\"):
+                rest = expanded[len(folder):].lstrip("/\\")
+                home_candidate = os.path.join(os.path.expanduser("~"), folder.capitalize(), rest) if rest else os.path.join(os.path.expanduser("~"), folder.capitalize())
+                if os.path.exists(os.path.dirname(home_candidate) or home_candidate):
+                    return os.path.normpath(home_candidate)
+    return os.path.normpath(expanded)
+
+
 def list_files(folder_path):
+    folder_path = resolve_user_path(folder_path)
 
     try:
         if not os.path.exists(folder_path):
@@ -51,6 +73,7 @@ def list_files(folder_path):
         print(f"Nexus: Something went wrong: {error}")
 
 def create_folder(folder_path):
+    folder_path = resolve_user_path(folder_path)
 
     try:
 
@@ -70,6 +93,7 @@ def create_folder(folder_path):
 
 
 def create_file(file_path):
+    file_path = resolve_user_path(file_path)
 
     try:
 
@@ -150,6 +174,7 @@ def find_file(search_name, search_path, max_results=50):
 
 # Reads and prints a text file safely (capped so huge files don't flood the terminal)
 def read_file(file_path, max_lines=200):
+    file_path = resolve_user_path(file_path)
 
     try:
         if not os.path.isfile(file_path):
@@ -185,15 +210,20 @@ def read_file(file_path, max_lines=200):
 
 # Writes or appends text to a file (asks confirmation before overwriting an existing file)
 def write_file(file_path, content, append=False):
+    file_path = resolve_user_path(file_path)
 
     try:
-        if not append and os.path.isfile(file_path):
+        if not file_path:
+            print("Nexus: Please provide a valid file path.")
+            return False
+
+        if not append and os.path.isfile(file_path) and os.path.getsize(file_path) > 0:
             full_path = os.path.abspath(file_path)
-            print(f"Nexus: {full_path} already exists. Overwrite it?")
+            print(f"Nexus: {full_path} already exists and has content. Overwrite it?")
             confirmation = input("Confirm (yes/no): ").lower().strip()
             if confirmation != "yes":
                 print("Nexus: Write cancelled.")
-                return
+                return False
 
         parent_folder = os.path.dirname(file_path)
         if parent_folder:
@@ -201,18 +231,21 @@ def write_file(file_path, content, append=False):
 
         mode = "a" if append else "w"
         with open(file_path, mode, encoding="utf-8") as file:
-            if append and os.path.getsize(file_path) > 0:
+            if append and os.path.isfile(file_path) and os.path.getsize(file_path) > 0:
                 file.write("\n")
             file.write(content)
 
         action_word = "updated" if append else "written"
-        print(f"Nexus: File {action_word} successfully.")
+        print(f"Nexus: File {action_word} successfully ({os.path.abspath(file_path)}).")
+        return True
 
     except PermissionError:
         print("Nexus: I don't have permission to write to this file.")
+        return False
 
     except OSError as error:
         print(f"Nexus: Something went wrong: {error}")
+        return False
 
 
 # Renames a file or folder (keeps it in the same parent folder if only a new name is given)
@@ -268,6 +301,8 @@ def move_file(source_path, destination_folder):
 
         item_type = "Folder" if os.path.isdir(destination_path) else "File"
         print(f"Nexus: {item_type} moved successfully.")
+        from ai.memory import record_episode
+        record_episode(f"Moved {item_type.lower()} {os.path.abspath(clean_source)} to {os.path.abspath(destination_path)}")
 
     except PermissionError:
         print("Nexus: I don't have permission to move this item.")
@@ -309,9 +344,13 @@ def copy_item(source_path, destination_folder):
         if os.path.isdir(clean_source):
             shutil.copytree(clean_source, destination_path)
             print("Nexus: Folder copied successfully.")
+            from ai.memory import record_episode
+            record_episode(f"Copied folder {os.path.abspath(clean_source)} to {os.path.abspath(destination_path)}")
         else:
             shutil.copy2(clean_source, destination_path)
             print("Nexus: File copied successfully.")
+            from ai.memory import record_episode
+            record_episode(f"Copied file {os.path.abspath(clean_source)} to {os.path.abspath(destination_path)}")
 
     except PermissionError:
         print("Nexus: I don't have permission to copy this item.")
@@ -339,9 +378,13 @@ def delete_file(file_path):
             os.remove(file_path)
 
             print("Nexus: File deleted successfully.")
+            from ai.memory import record_episode
+            record_episode(f"Deleted file {full_path}")
+            return True
 
         else:
             print("Nexus: Deletion cancelled.")
+            return False
 
     except PermissionError:
         print("Nexus: I don't have permission to delete this file.")
@@ -365,8 +408,12 @@ def delete_folder(folder_path):
         if confirmation == "yes":
             shutil.rmtree(folder_path)
             print("Nexus: Folder deleted successfully.")
+            from ai.memory import record_episode
+            record_episode(f"Deleted folder {full_path}")
+            return True
         else:
             print("Nexus: Deletion cancelled.")
+            return False
 
     except PermissionError:
         print("Nexus: I don't have permission to delete this folder.")

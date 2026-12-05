@@ -717,6 +717,166 @@ def _recognize_python_rule(user_input):
     return None
 
 
+_PAST_ACTION_QUESTION_RE = re.compile(
+    r"\b(?:"
+    r"(?:what|which|where)\s+(?:[\w\s]{0,25}\s+)?did\s+(?:you|i)\s+(?:just\s+)?(?:do|delete|remove|open|launch|close|create|make|move|copy|rename|save|take|search|play|run|start)"
+    r"|(?:can\s+you\s+(?:say|tell|remember|recall)|tell\s+me|do\s+you\s+remember)\b.*\b(?:which|what|where)\s+(?:[\w\s]{0,25}\s+)?(?:you|i)\s+(?:just\s+)?(?:deleted|removed|opened|launched|closed|created|made|moved|copied|renamed|saved|took|searched|played|ran|started)"
+    r"|did\s+(?:you|i)\s+(?:just\s+)?(?:delete|remove|open|launch|close|create|make|move|copy|rename|save|take)\b"
+    r"|what\s+(?:have\s+you|actions\s+did\s+you)\b"
+    r")\b",
+    re.IGNORECASE
+)
+
+
+def detect_past_action_question(user_input):
+    """Routes recall questions about past PC actions to general_question + episodic memory."""
+    cleaned = user_input.strip()
+    if not cleaned:
+        return None
+    if _PAST_ACTION_QUESTION_RE.search(cleaned):
+        return {"intent": "general_question", "target": cleaned}
+    return None
+
+
+_FILE_TARGET_RE = re.compile(r"(?:[/\\]|^~|\.[a-z0-9]{1,8}$)", re.IGNORECASE)
+
+
+def _clean_file_token(token):
+    return token.strip().strip('"').strip("'").rstrip(".,?!").strip()
+
+
+def _looks_like_file_target(token):
+    cleaned = _clean_file_token(token)
+    if not cleaned:
+        return False
+    return bool(_FILE_TARGET_RE.search(cleaned))
+
+
+def detect_smart_file_rw_intent(user_input):
+    """
+    Fast deterministic parser for natural file read/write requests anywhere on disk,
+    including compound 'create X and write Y [into it/X]'.
+    """
+    cleaned = user_input.strip()
+    if not cleaned:
+        return None
+
+    # 1. Compound: "create a waste.txt file and write my ram info [into that waste.txt / in it / in that / there]"
+    compound_match = re.match(
+        r"^(?:(?:please|can you|could you|would you)\s+)*(?:create|make)\s+(?:a\s+|an\s+|the\s+)?(?:new\s+)?(?:file\s+(?:named\s+|called\s+)?)?([\"'][^\"']+[\"']|[^\s]+)(?:\s+file)?\s+(?:and(?:\s+then)?|then)\s+(write|put|add|save|append)\s+(.+?)\s*[.?!]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if compound_match:
+        created_path = _clean_file_token(compound_match.group(1))
+        verb = compound_match.group(2).lower()
+        rest = compound_match.group(3).strip()
+        target_path = created_path
+        content_spec = rest
+
+        # Strip optional trailing destination ("into that waste.txt file", "in it", "into that", "there", "into D:\a.txt")
+        dest_tail = re.match(
+            r"^(.+?)\s+(?:(?:into|in|inside|to)\s+(?:(?:that|this)\s+(?:file|([\"'][^\"']+[\"']|[^\s]+))(?:\s+file)?|it|that|this|([\"'][^\"']+[\"']|[^\s]+)(?:\s+file)?)|there|inside)\s*$",
+            rest,
+            re.IGNORECASE,
+        )
+        if dest_tail:
+            content_spec = dest_tail.group(1).strip()
+            explicit_dest = dest_tail.group(2) or dest_tail.group(3)
+            if explicit_dest and _looks_like_file_target(explicit_dest):
+                target_path = _clean_file_token(explicit_dest)
+
+        if _looks_like_file_target(target_path) and content_spec:
+            return {
+                "intent": "file_action",
+                "action": "append_file" if verb in ("append", "add") else "write_file",
+                "target": target_path,
+                "content": content_spec,
+                "smart": True,
+            }
+
+    # 2. "create a file waste.txt with my ram info"
+    with_match = re.match(
+        r"^(?:(?:please|can you|could you|would you)\s+)*(?:create|make)\s+(?:a\s+|an\s+|the\s+)?(?:new\s+)?(?:file\s+(?:named\s+|called\s+)?)?([\"'][^\"']+[\"']|[^\s]+)(?:\s+file)?\s+with\s+(.+?)\s*[.?!]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if with_match:
+        target_path = _clean_file_token(with_match.group(1))
+        content_spec = with_match.group(2).strip()
+        if _looks_like_file_target(target_path) and content_spec:
+            return {
+                "intent": "file_action",
+                "action": "write_file",
+                "target": target_path,
+                "content": content_spec,
+                "smart": True,
+            }
+
+    # 3a. Destination-first write: "write into waste.txt: my ram info" / "write in waste.txt my ram info"
+    dest_first_match = re.match(
+        r"^(?:(?:please|can you|could you|would you)\s+)*(write|append|add|put|save)\s+(?:into|in|inside|to)\s+(?:the\s+)?(?:file\s+)?([\"'][^\"']+[\"']|[^\s:]+)(?:\s+file)?\s*[:\-]?\s+(.+?)\s*[.?!]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if dest_first_match:
+        verb = dest_first_match.group(1).lower()
+        target_path = _clean_file_token(dest_first_match.group(2))
+        content_spec = dest_first_match.group(3).strip()
+        if _looks_like_file_target(target_path) and content_spec:
+            return {
+                "intent": "file_action",
+                "action": "append_file" if verb in ("append", "add") else "write_file",
+                "target": target_path,
+                "content": content_spec,
+                "smart": True,
+            }
+
+    # 3b. Content-first write/append: "write my ram info into waste.txt [file]" or unquoted paths with spaces
+    write_match = re.match(
+        r"^(?:(?:please|can you|could you|would you)\s+)*(write|append|add|put|save)\s+(.+?)\s+(?:into|to|in|inside)\s+(?:the\s+|that\s+)?(?:file\s+)?([\"'][^\"']+[\"']|(?:[a-zA-Z]:[\\/]|~[\\/])[^\"'\r\n]+?\.[a-z0-9]{1,8}|[^\s]+)(?:\s+file)?\s*[.?!]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if write_match:
+        verb = write_match.group(1).lower()
+        content_spec = write_match.group(2).strip()
+        target_path = _clean_file_token(write_match.group(3))
+        if _looks_like_file_target(target_path) and content_spec:
+            return {
+                "intent": "file_action",
+                "action": "append_file" if verb in ("append", "add") else "write_file",
+                "target": target_path,
+                "content": content_spec,
+                "smart": True,
+            }
+
+    # 4. Direct natural read: "read waste.txt", "what is in waste.txt", "show contents of D:\a b\notes.txt"
+    read_match = re.match(
+        r"^(?:(?:please|can you|could you|would you)\s+)*(?:read|show\s+(?:the\s+)?contents?\s+of|view|what(?:'s|\s+is)\s+(?:written\s+)?(?:in|inside))\s+(?:the\s+)?(?:file\s+)?([\"'][^\"']+[\"']|.+?)(?:\s+file)?\s*[.?!]*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if read_match:
+        raw_target = read_match.group(1).strip()
+        ai_followup = re.match(r"^([\"'][^\"']+[\"']|[^\s]+)\s+and\s+(summarize|summarise|explain|analyze|analyse)\b", raw_target, re.IGNORECASE)
+        if ai_followup and _looks_like_file_target(ai_followup.group(1)):
+            return {
+                "intent": "file_ai",
+                "target": _clean_file_token(ai_followup.group(1)),
+                "question": cleaned,
+            }
+        target_path = _clean_file_token(raw_target)
+        if _looks_like_file_target(target_path):
+            return {
+                "intent": "file_action",
+                "action": "read_file",
+                "target": target_path,
+            }
+
+    return None
+
+
 def recognize_intent(user_input):
 
     if not isinstance(user_input, str) or not user_input.strip():
@@ -732,6 +892,16 @@ def recognize_intent(user_input):
     file_ai_result = detect_file_ai_intent(user_input)
     if file_ai_result:
         return file_ai_result
+
+    # Guard past-tense questions about what Nexus did so they answer from episodic memory
+    past_action_result = detect_past_action_question(user_input)
+    if past_action_result:
+        return past_action_result
+
+    # Smart deterministic handler for file read/write anywhere & compound create+write
+    smart_rw_result = detect_smart_file_rw_intent(user_input)
+    if smart_rw_result:
+        return smart_rw_result
 
     # Let file/folder requests go straight to AI classification instead of hardware keyword rules
     if not looks_like_file_request(text):

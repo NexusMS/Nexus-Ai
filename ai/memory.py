@@ -17,9 +17,10 @@ _STOPWORDS = {
 
 # Patterns indicating a durable personal fact worth remembering automatically
 _IMPORTANT_FACT_PATTERNS = (
-    re.compile(r"\bmy\s+(?:birthday|bday|exam|test|deadline|goal|dream|hobby|hobbies|project|favorite|favourite|college|school|university|job|work|major|skill|schedule)\b", re.IGNORECASE),
+    re.compile(r"\bmy\s+(?:birthday|bday|exam|test|deadline|goal|dream|hobby|hobbies|project|favorite|favourite|college|school|university|job|work|major|skill|schedule|pc|laptop|setup|ram|gpu|cpu|specs)\b", re.IGNORECASE),
     re.compile(r"\bi\s+(?:am\s+allergic|live\s+in|study|work\s+(?:at|as|in)|prefer|always|usually|love|hate|dislike)\b", re.IGNORECASE),
-    re.compile(r"\bi\s+have\s+(?:a|an)\s+(?:exam|test|meeting|interview|deadline|appointment|class|project)\b", re.IGNORECASE),
+    re.compile(r"\b(?:i'm|i\s+am)\s+(?:building|working\s+on|developing|learning|making|creating|using)\b", re.IGNORECASE),
+    re.compile(r"\bi\s+have\s+(?:a|an)\s+(?:exam|test|meeting|interview|deadline|appointment|class|project|pc|laptop)\b", re.IGNORECASE),
 )
 
 # Temporary questions / fleeting moods that must NEVER be saved to long-term memory
@@ -30,6 +31,15 @@ _TEMP_QUESTION_START = re.compile(
 _TEMP_MOOD_PATTERN = re.compile(
     r"\b(?:bored|tired|sleepy|hungry|right now|at the moment|just checking|today i feel)\b",
     re.IGNORECASE
+)
+
+MAX_EPISODES = 50
+
+_CATEGORY_PATTERNS = (
+    ("preference", re.compile(r"\b(?:prefer|favorite|favourite|love|hate|dislike|like\s+using|always|usually)\b", re.IGNORECASE)),
+    ("project", re.compile(r"\b(?:project|nexus|building|developing|working\s+on|creating|making|app|repo|codebase|coding|programming|learning)\b", re.IGNORECASE)),
+    ("hardware", re.compile(r"\b(?:pc|laptop|cpu|ram|gpu|specs|hardware|processor|memory|gb|ollama|windows|linux|os)\b", re.IGNORECASE)),
+    ("profile", re.compile(r"\b(?:birthday|bday|college|school|university|job|work|major|live\s+in|allergic|exam|test|deadline|meeting|interview|goal|dream|hobby|hobbies|schedule)\b", re.IGNORECASE)),
 )
 
 
@@ -57,13 +67,14 @@ def _load_memory():
     if _memory_cache is not None:
         return _memory_cache
 
-    default_data = {"facts": [], "tasks": [], "notes": []}
+    default_data = {"facts": [], "episodes": [], "tasks": [], "notes": []}
     if os.path.isfile(MEMORY_FILE):
         try:
             with open(MEMORY_FILE, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
             if isinstance(loaded, dict):
                 default_data["facts"] = loaded.get("facts", []) if isinstance(loaded.get("facts"), list) else []
+                default_data["episodes"] = loaded.get("episodes", []) if isinstance(loaded.get("episodes"), list) else []
                 default_data["tasks"] = loaded.get("tasks", []) if isinstance(loaded.get("tasks"), list) else []
                 default_data["notes"] = loaded.get("notes", []) if isinstance(loaded.get("notes"), list) else []
         except (json.JSONDecodeError, OSError):
@@ -91,6 +102,44 @@ def reset_memory_cache():
     _keyword_index = {}
 
 
+def _classify_fact(text):
+    """Infers (category, importance 1-5, slot_key) for smart retrieval & contradiction updates."""
+    cleaned = text.strip()
+    lower = cleaned.lower()
+
+    category = "general"
+    for cat, pattern in _CATEGORY_PATTERNS:
+        if pattern.search(cleaned):
+            category = cat
+            break
+
+    importance = 3
+    if category in ("preference", "project", "hardware", "profile"):
+        importance = 4
+    if re.search(r"\b(?:nexus|allergic|exam|deadline|birthday|bday|goal|dream|important)\b", lower):
+        importance = 5
+
+    slot_key = None
+    fav_match = re.match(r"^(?:my\s+)?favou?rite\s+(.+?)\s+(?:is|are|=)\b", lower)
+    if fav_match:
+        subject = re.sub(r"\s+", " ", fav_match.group(1).strip())
+        slot_key = f"favorite:{subject}"
+    else:
+        attr_match = re.match(
+            r"^my\s+(name|birthday|bday|job|work|college|school|university|major|goal|dream|exam|deadline|pc|laptop|setup|specs|ram|cpu|gpu)\s+(?:is|are|=)\b",
+            lower
+        )
+        if attr_match:
+            attr = attr_match.group(1)
+            if attr == "bday":
+                attr = "birthday"
+            slot_key = f"attr:{attr}"
+        elif re.match(r"^i\s+live\s+in\b", lower):
+            slot_key = "profile:live_in"
+
+    return category, importance, slot_key
+
+
 def is_important_fact(text):
     """Distinguishes durable personal info from temporary questions or fleeting moods."""
     cleaned = text.strip()
@@ -103,8 +152,8 @@ def is_important_fact(text):
     return any(pattern.search(cleaned) for pattern in _IMPORTANT_FACT_PATTERNS)
 
 
-def remember_fact(text, quiet=False):
-    """Saves a durable fact into fast RAM cache + index and persists to disk."""
+def remember_fact(text, quiet=False, category=None, importance=None, slot_key=None):
+    """Saves or updates a durable fact (with category, importance & contradiction check)."""
     fact_text = text.strip().rstrip(".")
     if not fact_text:
         if not quiet:
@@ -114,18 +163,45 @@ def remember_fact(text, quiet=False):
     mem = _load_memory()
     lower_new = fact_text.lower()
 
-    # Avoid duplicate facts
+    # Avoid exact duplicates
     for existing in mem["facts"]:
         if existing.get("text", "").lower() == lower_new:
             if not quiet:
                 print(f"Nexus: I already remember that: \"{existing['text']}\"")
             return False
 
+    inferred_cat, inferred_imp, inferred_slot = _classify_fact(fact_text)
+    cat = category or inferred_cat
+    imp = importance if importance is not None else inferred_imp
+    s_key = slot_key if slot_key is not None else inferred_slot
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
     keywords = sorted(_tokenize(fact_text))
+
+    # Contradiction update: replace conflicting fact sharing the same slot_key
+    if s_key:
+        for existing in mem["facts"]:
+            if existing.get("slot_key") == s_key:
+                prev_text = existing.get("text", "")
+                existing["previous"] = prev_text
+                existing["text"] = fact_text
+                existing["keywords"] = keywords
+                existing["category"] = cat
+                existing["importance"] = imp
+                existing["updated_at"] = now_str
+                _rebuild_index()
+                _save_memory()
+                if not quiet:
+                    print(f"Nexus: Updated memory ({s_key}): \"{prev_text}\" -> \"{fact_text}\"")
+                return True
+
     mem["facts"].append({
         "text": fact_text,
         "keywords": keywords,
-        "created_at": datetime.now().strftime("%Y-%m-%d %H:%M")
+        "category": cat,
+        "importance": imp,
+        "slot_key": s_key,
+        "created_at": now_str,
+        "updated_at": now_str,
     })
     _rebuild_index()
     _save_memory()
@@ -133,6 +209,54 @@ def remember_fact(text, quiet=False):
     if not quiet:
         print(f"Nexus: Got it, I'll remember that: \"{fact_text}\"")
     return True
+
+
+def record_episode(summary, kind="action"):
+    """Records a short-term episodic action/event (up to MAX_EPISODES) so Nexus remembers what it did."""
+    text = (summary or "").strip()
+    if not text:
+        return False
+
+    mem = _load_memory()
+    episodes = mem.setdefault("episodes", [])
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    # Skip exact back-to-back duplicate within the same second/entry
+    if episodes and episodes[-1].get("text") == text:
+        return False
+
+    episodes.append({
+        "text": text,
+        "kind": kind,
+        "keywords": sorted(_tokenize(text)),
+        "timestamp": now_str,
+    })
+    if len(episodes) > MAX_EPISODES:
+        del episodes[:-MAX_EPISODES]
+
+    _save_memory()
+    return True
+
+
+def ensure_hardware_memory():
+    """Saves MS's basic PC hardware profile once into long-term memory for contextual advice."""
+    try:
+        mem = _load_memory()
+        for fact in mem["facts"]:
+            if fact.get("slot_key") == "hardware:specs" or fact.get("category") == "hardware":
+                return False
+
+        import platform
+        import psutil
+
+        os_info = f"{platform.system()} {platform.release()}".strip()
+        cpu_name = platform.processor() or platform.machine() or "Unknown CPU"
+        threads = psutil.cpu_count(logical=True) or "?"
+        ram_gb = round(psutil.virtual_memory().total / (1024 ** 3), 1)
+        spec_text = f"MS's PC specs: OS {os_info}, CPU {cpu_name} ({threads} threads), RAM {ram_gb} GB"
+        return remember_fact(spec_text, quiet=True, category="hardware", importance=4, slot_key="hardware:specs")
+    except Exception:
+        return False
 
 
 def maybe_auto_remember(user_input):
@@ -192,20 +316,30 @@ def forget_fact(target):
 
 
 def show_memories():
-    """Displays all saved facts, pending tasks, and notes."""
+    """Displays all saved facts (with category, importance, timestamps), recent episodes, tasks, and notes."""
     mem = _load_memory()
     facts = mem["facts"]
+    episodes = mem.get("episodes", [])
     tasks = mem["tasks"]
     notes = mem["notes"]
 
-    if not facts and not tasks and not notes:
+    if not facts and not episodes and not tasks and not notes:
         print("Nexus: Nothing saved in memory yet.")
         return
 
     if facts:
         print("\nNexus Long-Term Memories:")
         for i, fact in enumerate(facts, 1):
-            print(f"  [{i}] {fact['text']}")
+            cat = fact.get("category", "general")
+            imp = fact.get("importance", 3)
+            stamp = fact.get("updated_at") or fact.get("created_at") or "unknown"
+            extra = f" (updated from: \"{fact['previous']}\")" if fact.get("previous") else ""
+            print(f"  [{i}] [{cat} | imp {imp}/5 | {stamp}] {fact['text']}{extra}")
+
+    if episodes:
+        print("\nRecent Actions & Events:")
+        for ep in episodes[-10:]:
+            print(f"  - [{ep.get('timestamp', '')}] {ep['text']}")
 
     if tasks:
         print("\nTasks:")
@@ -219,35 +353,71 @@ def show_memories():
             print(f"  [{i}] {note['text']}")
 
 
-def get_relevant_memory_context(query, max_facts=5):
+_HARDWARE_QUERY_HINTS = {"pc", "laptop", "computer", "cpu", "ram", "gpu", "specs", "hardware", "model", "ollama", "run", "7b", "14b", "system"}
+
+
+def get_relevant_memory_context(query, max_facts=5, max_episodes=6):
     """
-    Retrieves only the most relevant facts from RAM using the keyword index (O(1) lookup per word)
-    plus pending tasks, keeping the LLM prompt fast and focused.
+    Retrieves relevant long-term facts (weighted by keyword match, importance & hardware hints),
+    recent episodic PC actions, and pending tasks for prompt injection.
     """
+    ensure_hardware_memory()
     mem = _load_memory()
     facts = mem["facts"]
+    episodes = mem.get("episodes", [])
     pending_tasks = [t["text"] for t in mem["tasks"] if not t.get("done")]
 
     selected_facts = []
+    q_tokens = _tokenize(query)
     if facts:
-        q_tokens = _tokenize(query)
+        wants_hardware = bool(q_tokens & _HARDWARE_QUERY_HINTS)
         scores = {}
         for token in q_tokens:
             for idx in _keyword_index.get(token, ()):
-                scores[idx] = scores.get(idx, 0) + 1
+                scores[idx] = scores.get(idx, 0) + 2.0
+
+        if wants_hardware:
+            for idx, f in enumerate(facts):
+                if f.get("category") == "hardware":
+                    scores[idx] = scores.get(idx, 0) + 3.0
 
         if scores:
-            ranked_idxs = sorted(scores.keys(), key=lambda i: (scores[i], i), reverse=True)
+            ranked_idxs = sorted(
+                scores.keys(),
+                key=lambda i: (scores[i] + facts[i].get("importance", 3) * 0.4, i),
+                reverse=True,
+            )
             selected_facts = [facts[i]["text"] for i in ranked_idxs[:max_facts]]
         else:
-            # No keyword overlap -> include only the latest 3 facts for general awareness
-            selected_facts = [f["text"] for f in facts[-3:]]
+            # No keyword overlap -> include top facts by importance & recency
+            ranked_all = sorted(
+                range(len(facts)),
+                key=lambda i: (facts[i].get("importance", 3), i),
+                reverse=True,
+            )
+            selected_facts = [facts[i]["text"] for i in ranked_all[:3]]
+
+    selected_episodes = []
+    if episodes:
+        recent_eps = episodes[-max_episodes:]
+        seen_eps = {id(ep) for ep in recent_eps}
+        matched_eps = []
+        if q_tokens:
+            for ep in episodes[:-max_episodes]:
+                if q_tokens & set(ep.get("keywords", [])):
+                    matched_eps.append(ep)
+        combined = matched_eps[-3:] + [ep for ep in recent_eps if id(ep) not in {id(m) for m in matched_eps[-3:]}]
+        selected_episodes = combined[-max_episodes:]
 
     lines = []
     if selected_facts:
         lines.append("Saved facts about MS:")
         for item in selected_facts:
             lines.append(f"- {item}")
+    if selected_episodes:
+        lines.append("Recent PC actions & events (most recent last):")
+        for ep in selected_episodes:
+            lines.append(f"- [{ep.get('timestamp', '')}] {ep['text']}")
     if pending_tasks:
         lines.append("MS's pending tasks:")
         for item in pending_tasks[:5]:

@@ -192,7 +192,8 @@ def plan_multi_step(user_input, single_step_fn):
 
 def analyze_file_with_ai(file_path, user_question=""):
     """Reads a text/code file safely (up to 8000 chars) and streams Nexus's explanation/summary."""
-    target_path = file_path.strip().strip('"').strip("'")
+    from automation.file_manager import resolve_user_path
+    target_path = resolve_user_path(file_path)
     if not target_path or not os.path.isfile(target_path):
         print(f"Nexus: Couldn't find the file '{target_path}'.")
         return

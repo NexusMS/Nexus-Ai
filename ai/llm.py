@@ -10,12 +10,48 @@ from ai.memory import get_relevant_memory_context
 
 # Rolling short-term conversation buffer (RAM only; kept separate from classifier calls)
 _chat_history = []
+_session_summary = ""
 
 
 def clear_chat_history():
-    """Clears short-term conversation memory for the current session."""
+    """Clears short-term conversation memory and rolling session summary."""
+    global _session_summary
     _chat_history.clear()
+    _session_summary = ""
     print("Nexus: Cleared our current chat memory, fresh slate bro!")
+
+
+def get_session_summary():
+    """Returns the condensed summary of earlier trimmed conversation turns."""
+    return _session_summary
+
+
+def _summarize_trimmed_turns(trimmed_msgs):
+    """Condenses trimmed conversation turns into _session_summary without calling the LLM."""
+    global _session_summary
+    snippets = []
+    for msg in trimmed_msgs:
+        role = msg.get("role")
+        content = " ".join(msg.get("content", "").split())
+        if not content:
+            continue
+        if role == "user":
+            snippets.append(f"MS: {content[:90]}")
+        elif role == "assistant":
+            snippets.append(f"Nexus: {content[:90]}")
+
+    if not snippets:
+        return
+
+    addition = " | ".join(snippets)
+    if _session_summary:
+        combined = f"{_session_summary} | {addition}"
+    else:
+        combined = addition
+
+    if len(combined) > 500:
+        combined = "..." + combined[-497:]
+    _session_summary = combined
 
 
 def get_chat_history():
@@ -33,6 +69,8 @@ def ask_ai(message, stream=False, use_system_prompt=True, use_history=False):
     if use_system_prompt and SYSTEM_PROMPT:
         now_str = datetime.now().strftime("%A, %b %d, %Y, %I:%M %p").replace(" 0", " ")
         sys_content = f"{SYSTEM_PROMPT}\nCurrent date & time: {now_str}"
+        if use_history and _session_summary:
+            sys_content = f"{sys_content}\n\nEarlier in this conversation: {_session_summary}"
         memory_ctx = get_relevant_memory_context(message)
         if memory_ctx:
             sys_content = f"{sys_content}\n\n{memory_ctx}"
@@ -100,6 +138,8 @@ def ask_ai(message, stream=False, use_system_prompt=True, use_history=False):
             _chat_history.append({"role": "assistant", "content": reply})
             max_msgs = MAX_SHORT_TERM_TURNS * 2
             if len(_chat_history) > max_msgs:
+                trimmed = _chat_history[:-max_msgs]
+                _summarize_trimmed_turns(trimmed)
                 del _chat_history[:-max_msgs]
 
         return reply

@@ -310,7 +310,7 @@ def process_command(command):
 
     for prefix, function in file_commands.items():
 
-        if command_lower.startswith(prefix):
+        if command_lower.startswith(prefix) and not re.search(r"\b(?:and|then|with)\b", command_lower):
 
             file_path = command[len(prefix):].strip()
 
@@ -424,7 +424,8 @@ def process_command(command):
                 file_path = arguments[:separator].strip()
                 content = arguments[separator + 6:]
                 if file_path and content:
-                    write_file(file_path, content, append=append_mode)
+                    resolved = _resolve_write_content(content, smart=True)
+                    write_file(file_path, resolved, append=append_mode)
                 else:
                     print("Nexus: Please provide both a file path and content.")
 
@@ -546,6 +547,80 @@ def process_command(command):
     return True
 
 
+def _resolve_write_content(content_spec, smart=False):
+    """Resolves literal user text, live PC/Nexus info, or AI-generated content for file writes."""
+    text = (content_spec or "").strip()
+    if not text:
+        return ""
+
+    # Explicit quoted text is always treated literally
+    if (len(text) >= 2) and ((text[0] == '"' and text[-1] == '"') or (text[0] == "'" and text[-1] == "'")):
+        return text[1:-1]
+
+    if not smart:
+        return text
+
+    lower = text.lower()
+    chunks = []
+
+    # 1. Live PC System Info sections
+    if re.search(r"\b(?:system\s+info|pc\s+info|pc\s+specs|system\s+specs|all\s+specs|hardware\s+info)\b", lower):
+        data = get_system_info("full")
+        if data is not None:
+            chunks.append(format_info("full", data))
+    else:
+        section_patterns = (
+            ("ram", r"\b(?:ram|memory\s+info|memory\s+usage|memory\s+specs)\b"),
+            ("processor", r"\b(?:cpu|processor)\b"),
+            ("storage", r"\b(?:storage|disk|drive\s+space)\b"),
+            ("os", r"\b(?:os|operating\s+system|windows\s+(?:info|version))\b"),
+            ("python", r"\b(?:python\s+(?:info|version))\b"),
+        )
+        for sec, pat in section_patterns:
+            if re.search(pat, lower):
+                data = get_system_info(sec)
+                if data is not None:
+                    chunks.append(format_info(sec, data))
+
+    # 2. Live Date / Time
+    if re.search(r"\b(?:current\s+date|today'?s?\s+date|date\s+and\s+time|time\s+and\s+date|current\s+time)\b", lower):
+        from datetime import datetime
+        chunks.append("Date & Time: " + datetime.now().strftime("%A, %b %d, %Y, %I:%M %p").replace(" 0", " "))
+
+    # 3. Nexus Memories / Tasks / Notes
+    if re.search(r"\b(?:my\s+)?(?:memories|saved\s+facts|facts)\b", lower):
+        from ai.memory import _load_memory
+        facts = _load_memory().get("facts", [])
+        if facts:
+            chunks.append("Saved Memories:\n" + "\n".join(f"- {f['text']}" for f in facts))
+    if re.search(r"\b(?:my\s+|pending\s+)?tasks\b", lower):
+        from ai.memory import _load_memory
+        tasks = _load_memory().get("tasks", [])
+        if tasks:
+            chunks.append("Tasks:\n" + "\n".join(f"- [{'x' if t.get('done') else ' '}] {t['text']}" for t in tasks))
+    if re.search(r"\b(?:my\s+)?notes\b", lower):
+        from ai.memory import _load_memory
+        notes = _load_memory().get("notes", [])
+        if notes:
+            chunks.append("Notes:\n" + "\n".join(f"- {n['text']}" for n in notes))
+
+    if chunks:
+        return "\n\n".join(chunks)
+
+    # 4. AI-generated content (poems, code, summaries, lists, essays, explanations)
+    if re.search(r"\b(?:a\s+|an\s+|some\s+)?(?:poem|story|essay|summary|script|function|code|notes\s+(?:on|about)|tips|list\s+of|explanation|paragraph|bio|email|letter)\b", lower):
+        print("\nNexus: Generating content...")
+        generated = ask_ai(
+            f"Write ONLY the exact file contents requested below (no greeting, no intro, no outro):\n{text}",
+            stream=False,
+            use_system_prompt=False,
+        )
+        if isinstance(generated, str) and generated.strip() and not generated.startswith("Nexus AI:"):
+            return generated.strip()
+
+    return text
+
+
 def _execute_intent_result(result, command):
     """Executes a single classified intent dict (or a multi_step plan)."""
     if not isinstance(result, dict):
@@ -565,11 +640,14 @@ def _execute_intent_result(result, command):
             _execute_intent_result(step, command)
         return
 
+    from ai.memory import record_episode
+
     if intent == "open_app":
 
         if isinstance(target, str) and target.strip():
             # open_app() already prints the launch/open status message
             open_app(target, background=bool(result.get("background", False)))
+            record_episode(f"Opened app {target.strip()}")
         else:
             print("Nexus: Please specify an application.")
 
@@ -577,6 +655,7 @@ def _execute_intent_result(result, command):
 
         if isinstance(target, str) and target.strip():
             close_app(target)
+            record_episode(f"Closed app {target.strip()}")
         else:
             print("Nexus: Please specify an application to close.")
 
@@ -607,19 +686,28 @@ def _execute_intent_result(result, command):
 
         if action in single_path_actions:
             if isinstance(target, str) and target.strip():
-                single_path_actions[action](target.strip())
+                clean_target = target.strip()
+                single_path_actions[action](clean_target)
+                if action in ("create_folder", "create_file", "open_path"):
+                    record_episode(f"{action.replace('_', ' ').title()}: {clean_target}")
             else:
                 print("Nexus: Please provide a valid path for that file action.")
 
         elif action in ("write_file", "append_file"):
-            if isinstance(target, str) and target.strip() and isinstance(content, str) and content:
-                write_file(target.strip(), content, append=(action == "append_file"))
+            if isinstance(target, str) and target.strip() and isinstance(content, str) and content.strip():
+                clean_target = target.strip()
+                resolved_content = _resolve_write_content(content, smart=bool(result.get("smart", False)))
+                if not resolved_content:
+                    print("Nexus: Couldn't resolve any content to write.")
+                elif write_file(clean_target, resolved_content, append=(action == "append_file")):
+                    record_episode(f"{'Appended to' if action == 'append_file' else 'Wrote'} file {clean_target}")
             else:
                 print("Nexus: Please specify both the file path and the text to write.")
 
         elif action == "rename_item":
             if isinstance(target, str) and target.strip() and isinstance(destination, str) and destination.strip():
                 rename_item(target.strip(), destination.strip())
+                record_episode(f"Renamed {target.strip()} to {destination.strip()}")
             else:
                 print("Nexus: Please specify both the current path and the new name.")
 
@@ -649,10 +737,13 @@ def _execute_intent_result(result, command):
         engine = result.get("engine", "google")
         bg = bool(result.get("background", False))
         if isinstance(target, str) and target.strip():
+            clean_query = target.strip()
             if engine == "spotify" and result.get("play"):
-                play_spotify(target.strip(), background=bg)
+                play_spotify(clean_query, background=bg)
+                record_episode(f"Played Spotify for '{clean_query}'")
             else:
-                search_web(engine, target.strip(), background=bg)
+                search_web(engine, clean_query, background=bg)
+                record_episode(f"Searched {engine} for '{clean_query}'")
         else:
             print("Nexus: Please specify what you want to search for.")
 
@@ -674,11 +765,16 @@ def _execute_intent_result(result, command):
         }
 
         if target == "set_volume":
-            set_volume(result.get("level"))
+            level = result.get("level")
+            set_volume(level)
+            record_episode(f"Set volume to {level}%")
         elif target == "sleep_pc":
             sleep_pc(close_apps=bool(result.get("close_apps", False)))
+            record_episode("Put PC to sleep")
         elif target in control_actions:
             control_actions[target]()
+            if not str(target).startswith("show_"):
+                record_episode(f"Executed system control: {target}")
         else:
             print("Nexus: Unsupported system control command.")
 
@@ -686,10 +782,14 @@ def _execute_intent_result(result, command):
 
         if target == "screenshot":
             take_screenshot(copy_to_clipboard=bool(result.get("copy", False)))
+            record_episode("Took a screenshot")
         elif target == "start_timer":
-            start_timer(result.get("seconds"))
+            secs = result.get("seconds")
+            start_timer(secs)
+            record_episode(f"Started a timer ({secs}s)")
         elif target == "start_stopwatch":
             start_stopwatch()
+            record_episode("Started stopwatch")
         else:
             print("Nexus: Unsupported utility command.")
 
