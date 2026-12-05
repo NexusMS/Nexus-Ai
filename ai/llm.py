@@ -2,6 +2,7 @@
 import json
 import urllib.request
 import urllib.error
+from datetime import datetime
 
 from config import OLLAMA_URL, MODEL, REQUEST_TIMEOUT, SYSTEM_PROMPT, MAX_SHORT_TERM_TURNS
 from ai.memory import get_relevant_memory_context
@@ -30,10 +31,11 @@ def ask_ai(message, stream=False, use_system_prompt=True, use_history=False):
 
     messages = []
     if use_system_prompt and SYSTEM_PROMPT:
-        sys_content = SYSTEM_PROMPT
+        now_str = datetime.now().strftime("%A, %b %d, %Y, %I:%M %p").replace(" 0", " ")
+        sys_content = f"{SYSTEM_PROMPT}\nCurrent date & time: {now_str}"
         memory_ctx = get_relevant_memory_context(message)
         if memory_ctx:
-            sys_content = f"{SYSTEM_PROMPT}\n\n{memory_ctx}"
+            sys_content = f"{sys_content}\n\n{memory_ctx}"
         messages.append({
             "role": "system",
             "content": sys_content
@@ -47,10 +49,18 @@ def ask_ai(message, stream=False, use_system_prompt=True, use_history=False):
         "content": message
     })
 
+    # Tune generation parameters: focused & less repetitive for chat, deterministic for JSON classification
+    options = (
+        {"temperature": 0.65, "top_p": 0.9, "repeat_penalty": 1.15, "num_predict": 350}
+        if use_system_prompt
+        else {"temperature": 0.1, "repeat_penalty": 1.05}
+    )
+
     data = {
         "model": MODEL,
         "messages": messages,
-        "stream": stream
+        "stream": stream,
+        "options": options
     }
 
     request = urllib.request.Request(

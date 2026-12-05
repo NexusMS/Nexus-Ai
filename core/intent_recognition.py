@@ -4,6 +4,7 @@ import re
 
 from ai.llm import ask_ai
 from ai.brain import plan_multi_step
+from ai.memory import is_important_fact
 from automation.app_launcher import apps, websites, aliases
 
 
@@ -825,6 +826,10 @@ def recognize_intent(user_input):
         if casual_pattern.match(text.strip().replace("\u2019", "'")):
             return {"intent": "general_question", "target": user_input.strip()}
 
+        # Personal facts/preferences ("my favorite spotify playlist is MS", "my birthday is...") are chat + memory, not commands
+        if is_important_fact(user_input):
+            return {"intent": "general_question", "target": user_input.strip()}
+
     available_apps = ", ".join(sorted(apps.keys()))
     available_websites = ", ".join(sorted(websites.keys()))
     available_aliases = ", ".join(f"{k}={v}" for k, v in sorted(aliases.items()))
@@ -1060,6 +1065,11 @@ User request:
 
             if not raw_target:
                 return unknown_result()
+
+            # Prevent the LLM from turning statements ("my favorite spotify playlist is MS") into searches
+            search_verbs = ("search", "find", "look up", "google", "play", "open", "show", "watch", "listen", "check")
+            if not any(contains_phrase(user_input.lower(), v) for v in search_verbs):
+                return _chat_or_unknown()
 
             engine = result.get("engine", "google")
             if not isinstance(engine, str):
