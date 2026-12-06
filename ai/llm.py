@@ -87,24 +87,35 @@ def get_chat_history():
 # When stream=True, prints tokens live as they arrive and returns the full text.
 # Set use_system_prompt=False for internal tasks like JSON intent classification.
 # Set use_history=True for multi-turn chat so Nexus remembers follow-up messages.
+def _build_system_prompt(message, use_history):
+    """Builds a budgeted system prompt so qwen2.5:1.5b stays sharp without context overload."""
+    now_str = datetime.now().strftime("%A, %b %d, %Y, %I:%M %p").replace(" 0", " ")
+    sections = [f"{SYSTEM_PROMPT}\nCurrent date & time: {now_str}"]
+
+    summary = _ensure_session_summary()
+    if use_history and summary:
+        sections.append(f"Earlier in this conversation: {summary[:450]}")
+
+    memory_ctx = get_relevant_memory_context(message, max_facts=4, max_episodes=4)
+    if memory_ctx:
+        if len(memory_ctx) > 650:
+            memory_ctx = memory_ctx[:647].rstrip() + "..."
+        sections.append(memory_ctx)
+
+    learned_ctx = get_learned_context(message, max_chars=550)
+    if learned_ctx:
+        sections.append(learned_ctx)
+
+    return "\n\n".join(sections)
+
+
 def ask_ai(message, stream=False, use_system_prompt=True, use_history=False):
 
     messages = []
     if use_system_prompt and SYSTEM_PROMPT:
-        now_str = datetime.now().strftime("%A, %b %d, %Y, %I:%M %p").replace(" 0", " ")
-        sys_content = f"{SYSTEM_PROMPT}\nCurrent date & time: {now_str}"
-        summary = _ensure_session_summary()
-        if use_history and summary:
-            sys_content = f"{sys_content}\n\nEarlier in this conversation: {summary}"
-        memory_ctx = get_relevant_memory_context(message)
-        if memory_ctx:
-            sys_content = f"{sys_content}\n\n{memory_ctx}"
-        learned_ctx = get_learned_context(message)
-        if learned_ctx:
-            sys_content = f"{sys_content}\n\n{learned_ctx}"
         messages.append({
             "role": "system",
-            "content": sys_content
+            "content": _build_system_prompt(message, use_history)
         })
 
     if use_history and _chat_history:

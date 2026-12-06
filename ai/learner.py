@@ -65,9 +65,10 @@ def _save_learning():
 
 
 def reset_learner_cache():
-    global _learning_cache, _knowledge_cache
+    global _learning_cache, _knowledge_cache, _knowledge_synced
     _learning_cache = None
     _knowledge_cache = None
+    _knowledge_synced = False
 
 
 # ==============================
@@ -306,6 +307,7 @@ def ingest_knowledge_file(path):
             store.append({
                 "source": abs_p,
                 "name": os.path.basename(abs_p),
+                "mtime": os.path.getmtime(abs_p),
                 "chunk_idx": idx,
                 "text": chunk,
                 "tokens": sorted(set(_tokenize(chunk))),
@@ -365,22 +367,61 @@ def show_learned_status():
         print("    Files:", ", ".join(sources[:10]))
 
 
-def get_learned_context(query):
-    """Formats learned behavior rules + relevant knowledge chunks for prompt injection."""
+_knowledge_synced = False
+
+
+def sync_knowledge_folder(force=False):
+    """Auto-indexes any new or modified files placed inside data/knowledge/."""
+    global _knowledge_synced
+    if _knowledge_synced and not force:
+        return 0
+    _knowledge_synced = True
+
+    if not os.path.isdir(KNOWLEDGE_DIR):
+        return 0
+
+    store = _load_knowledge()
+    known_mtimes = {}
+    for c in store:
+        src = c.get("source")
+        if src:
+            known_mtimes[src] = max(known_mtimes.get(src, 0.0), c.get("mtime", 0.0))
+
+    changed = 0
+    for root_dir, _dirs, names in os.walk(KNOWLEDGE_DIR):
+        for name in names:
+            if not name.lower().endswith((".txt", ".md", ".py", ".json", ".csv", ".log")):
+                continue
+            full_path = os.path.abspath(os.path.join(root_dir, name))
+            try:
+                mtime = os.path.getmtime(full_path)
+            except OSError:
+                continue
+            if known_mtimes.get(full_path, 0.0) < mtime:
+                changed += ingest_knowledge_file(full_path)
+    return changed
+
+
+def get_learned_context(query, max_chars=550):
+    """Formats learned behavior rules + relevant knowledge chunks within a prompt budget."""
+    sync_knowledge_folder()
     parts = []
     rules = _load_learning().get("rules", [])
     if rules:
         parts.append("Learned user preferences & rules for MS (follow strictly):")
-        for r in rules[-8:]:
+        for r in rules[-6:]:
             parts.append(f"- {r['text']}")
 
     hits = search_knowledge(query, top_k=2)
     if hits:
         parts.append("Relevant snippets from MS's fed knowledge files:")
         for h in hits:
-            parts.append(f"- [{h.get('name', 'file')}] {h.get('text', '')}")
+            parts.append(f"- [{h.get('name', 'file')}] {h.get('text', '')[:220]}")
 
-    return "\n".join(parts)
+    text = "\n".join(parts)
+    if len(text) > max_chars:
+        text = text[: max_chars - 3].rstrip() + "..."
+    return text
 
 
 # ==============================
