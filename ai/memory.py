@@ -47,9 +47,41 @@ _memory_cache = None
 _keyword_index = {}  # word -> set of fact indices in _memory_cache["facts"]
 
 
+_SYNONYMS = {
+    "laptop": "pc",
+    "computer": "pc",
+    "desktop": "pc",
+    "memory": "ram",
+    "processor": "cpu",
+    "code": "coding",
+    "program": "programming",
+}
+
+
+def _normalize_token(word):
+    if word in _SYNONYMS:
+        return _SYNONYMS[word]
+    if len(word) > 5 and word.endswith("ies"):
+        return word[:-3] + "y"
+    if len(word) > 5 and word.endswith("ing"):
+        return word[:-3]
+    if len(word) > 4 and word.endswith("ed"):
+        return word[:-2]
+    if len(word) > 4 and word.endswith("es"):
+        return word[:-2]
+    if len(word) > 3 and word.endswith("s"):
+        return word[:-1]
+    return word
+
+
 def _tokenize(text):
     words = re.findall(r"[a-z0-9]+", text.lower())
-    return {w for w in words if len(w) > 1 and w not in _STOPWORDS}
+    tokens = set()
+    for w in words:
+        if len(w) > 1 and w not in _STOPWORDS:
+            tokens.add(w)
+            tokens.add(_normalize_token(w))
+    return tokens
 
 
 def _rebuild_index():
@@ -150,6 +182,12 @@ def _classify_fact(text):
             slot_key = f"attr:{attr}"
         elif re.match(r"^i\s+live\s+in\b", lower):
             slot_key = "profile:live_in"
+        elif re.search(r"\b(?:vs\s*code|vscode|cursor|pycharm|sublime|neovim|vim|intellij)\b", lower):
+            slot_key = "tool:editor"
+        elif re.search(r"\b(?:chrome|firefox|brave|edge|opera|safari)\b", lower):
+            slot_key = "tool:browser"
+        elif re.search(r"\b(?:dark\s+mode|light\s+mode|dark\s+theme|light\s+theme)\b", lower):
+            slot_key = "pref:theme"
 
     return category, importance, slot_key
 
@@ -166,7 +204,7 @@ def is_important_fact(text):
     return any(pattern.search(cleaned) for pattern in _IMPORTANT_FACT_PATTERNS)
 
 
-def remember_fact(text, quiet=False, category=None, importance=None, slot_key=None):
+def remember_fact(text, quiet=False, category=None, importance=None, slot_key=None, confidence="confirmed"):
     """Saves or updates a durable fact (with category, importance & contradiction check)."""
     fact_text = text.strip().rstrip(".")
     if not fact_text:
@@ -213,16 +251,68 @@ def remember_fact(text, quiet=False, category=None, importance=None, slot_key=No
         "keywords": keywords,
         "category": cat,
         "importance": imp,
+        "confidence": confidence,
         "slot_key": s_key,
+        "recall_count": 0,
         "created_at": now_str,
         "updated_at": now_str,
     })
+    if len(mem["facts"]) > 15:
+        consolidate_memories(quiet=True)
     _rebuild_index()
     _save_memory()
 
     if not quiet:
         print(f"Nexus: Got it, I'll remember that: \"{fact_text}\"")
     return True
+
+
+def consolidate_memories(quiet=False):
+    """Merges near-duplicate facts (high token overlap in same category) to keep memory lean."""
+    mem = _load_memory()
+    facts = mem["facts"]
+    if len(facts) < 2:
+        return 0
+
+    kept = []
+    merged_count = 0
+    for fact in facts:
+        f_tokens = set(fact.get("keywords", []))
+        f_cat = fact.get("category", "general")
+        matched_idx = None
+
+        if f_tokens:
+            for idx, existing in enumerate(kept):
+                if existing.get("category", "general") != f_cat:
+                    continue
+                e_tokens = set(existing.get("keywords", []))
+                if not e_tokens:
+                    continue
+                union = len(f_tokens | e_tokens)
+                jaccard = len(f_tokens & e_tokens) / union if union else 0.0
+                if jaccard >= 0.75:
+                    matched_idx = idx
+                    break
+
+        if matched_idx is not None:
+            existing = kept[matched_idx]
+            # Keep the higher-confidence / higher-importance / newer one
+            f_rank = (1 if fact.get("confidence") == "confirmed" else 0, fact.get("importance", 3))
+            e_rank = (1 if existing.get("confidence") == "confirmed" else 0, existing.get("importance", 3))
+            if f_rank >= e_rank:
+                fact["previous"] = existing.get("text", "")
+                kept[matched_idx] = fact
+            merged_count += 1
+        else:
+            kept.append(fact)
+
+    if merged_count:
+        mem["facts"] = kept
+        _rebuild_index()
+        _save_memory()
+        if not quiet:
+            print(f"Nexus: Consolidated {merged_count} duplicate memor{'y' if merged_count == 1 else 'ies'}.")
+    return merged_count
 
 
 def record_episode(summary, kind="action"):
@@ -276,7 +366,7 @@ def ensure_hardware_memory():
 def maybe_auto_remember(user_input):
     """Passively saves important personal facts mentioned in chat while ignoring temporary questions."""
     if is_important_fact(user_input):
-        saved = remember_fact(user_input, quiet=True)
+        saved = remember_fact(user_input, quiet=True, confidence="inferred")
         if saved:
             print(f"[Memory saved: {user_input.strip()}]")
         return saved
@@ -396,17 +486,28 @@ def get_relevant_memory_context(query, max_facts=5, max_episodes=6):
                     scores[idx] = scores.get(idx, 0) + 3.0
 
         if scores:
-            ranked_idxs = sorted(
-                scores.keys(),
-                key=lambda i: (scores[i] + facts[i].get("importance", 3) * 0.4, i),
-                reverse=True,
-            )
-            selected_facts = [facts[i]["text"] for i in ranked_idxs[:max_facts]]
+            def _rank_key(i):
+                f = facts[i]
+                conf_bonus = 0.5 if f.get("confidence", "confirmed") == "confirmed" else 0.0
+                usage_bonus = min(f.get("recall_count", 0), 5) * 0.25
+                return (scores[i] + f.get("importance", 3) * 0.4 + conf_bonus + usage_bonus, i)
+
+            ranked_idxs = sorted(scores.keys(), key=_rank_key, reverse=True)
+            chosen_idxs = ranked_idxs[:max_facts]
+            selected_facts = [facts[i]["text"] for i in chosen_idxs]
+
+            now_stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+            for i in chosen_idxs:
+                facts[i]["recall_count"] = facts[i].get("recall_count", 0) + 1
+                facts[i]["last_recalled"] = now_stamp
         else:
-            # No keyword overlap -> include top facts by importance & recency
+            # No keyword overlap -> include top facts by importance, confidence & recency
             ranked_all = sorted(
                 range(len(facts)),
-                key=lambda i: (facts[i].get("importance", 3), i),
+                key=lambda i: (
+                    facts[i].get("importance", 3) + (0.5 if facts[i].get("confidence", "confirmed") == "confirmed" else 0.0),
+                    i,
+                ),
                 reverse=True,
             )
             selected_facts = [facts[i]["text"] for i in ranked_all[:3]]
