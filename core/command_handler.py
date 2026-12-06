@@ -536,6 +536,23 @@ def process_command(command):
             open_app(app_name, background=background)
             return True
 
+    # Self-learning commands & user-taught shortcuts (runs after built-in commands)
+    for learn_prefix in ("learn file ", "feed file ", "learn from ", "feed "):
+        if command_lower.startswith(learn_prefix):
+            from ai.learner import ingest_knowledge_file
+            ingest_knowledge_file(command[len(learn_prefix):].strip())
+            return True
+
+    if normalized in ("my knowledge", "show learned rules", "show learning", "learned rules"):
+        from ai.learner import show_learned_status
+        show_learned_status()
+        return True
+
+    from ai.learner import resolve_learned_alias
+    aliased_cmd = resolve_learned_alias(command)
+    if aliased_cmd and aliased_cmd.lower() != command_lower:
+        return process_command(aliased_cmd)
+
     # ==============================
     # AI FALLBACK
     # ==============================
@@ -831,8 +848,10 @@ def _execute_intent_result(result, command):
 
     elif intent == "general_question":
 
-        # Auto-save durable personal facts while ignoring temporary questions
+        # Auto-save durable personal facts and user corrections/style preferences
         maybe_auto_remember(target)
+        from ai.learner import maybe_learn_correction
+        maybe_learn_correction(target)
         print("\nNexus: Thinking...")
         # Stream the AI's answer live as tokens arrive, using short-term + long-term memory
         print("\nNexus: ", end="", flush=True)

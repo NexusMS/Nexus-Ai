@@ -6,6 +6,7 @@ from datetime import datetime
 
 from config import OLLAMA_URL, MODEL, REQUEST_TIMEOUT, SYSTEM_PROMPT, MAX_SHORT_TERM_TURNS
 from ai.memory import get_relevant_memory_context
+from ai.learner import get_learned_context, log_training_sample
 
 
 # Rolling short-term conversation buffer (RAM only; kept separate from classifier calls)
@@ -74,6 +75,9 @@ def ask_ai(message, stream=False, use_system_prompt=True, use_history=False):
         memory_ctx = get_relevant_memory_context(message)
         if memory_ctx:
             sys_content = f"{sys_content}\n\n{memory_ctx}"
+        learned_ctx = get_learned_context(message)
+        if learned_ctx:
+            sys_content = f"{sys_content}\n\n{learned_ctx}"
         messages.append({
             "role": "system",
             "content": sys_content
@@ -134,6 +138,7 @@ def ask_ai(message, stream=False, use_system_prompt=True, use_history=False):
                 reply = "".join(chunks)
 
         if use_history and reply and not reply.startswith("Nexus AI:"):
+            log_training_sample(message, reply)
             _chat_history.append({"role": "user", "content": message})
             _chat_history.append({"role": "assistant", "content": reply})
             max_msgs = MAX_SHORT_TERM_TURNS * 2
