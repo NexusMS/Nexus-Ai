@@ -105,7 +105,7 @@ class _TopBar(QFrame):
 
 
 class NexusWindow(QMainWindow):
-    """Main Nexus 1.3v Desktop GUI window matching NEXUS_THEME."""
+    """Main Nexus 1.4v Desktop GUI window matching NEXUS_THEME."""
 
     def __init__(self):
         super().__init__()
