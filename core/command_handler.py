@@ -291,6 +291,8 @@ def process_command(command):
     # Exit command
 
     if normalized == "exit":
+        from ai.llm import flush_session_summary
+        flush_session_summary()
         print("Nexus: Shutting down...")
         return False
 

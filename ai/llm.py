@@ -5,13 +5,29 @@ import urllib.error
 from datetime import datetime
 
 from config import OLLAMA_URL, MODEL, REQUEST_TIMEOUT, SYSTEM_PROMPT, MAX_SHORT_TERM_TURNS
-from ai.memory import get_relevant_memory_context
+from ai.memory import (
+    get_relevant_memory_context,
+    get_saved_session_summary,
+    save_session_summary,
+)
 from ai.learner import get_learned_context, log_training_sample
 
 
 # Rolling short-term conversation buffer (RAM only; kept separate from classifier calls)
 _chat_history = []
-_session_summary = ""
+_session_summary = None
+
+_TRIVIAL_TURNS = {
+    "hi", "hey", "hello", "ok", "okay", "k", "kk", "yes", "no", "yeah", "nah",
+    "thanks", "thank you", "ty", "cool", "nice", "good", "great", "bye", "gn",
+}
+
+
+def _ensure_session_summary():
+    global _session_summary
+    if _session_summary is None:
+        _session_summary = get_saved_session_summary()
+    return _session_summary
 
 
 def clear_chat_history():
@@ -19,22 +35,26 @@ def clear_chat_history():
     global _session_summary
     _chat_history.clear()
     _session_summary = ""
+    save_session_summary("")
     print("Nexus: Cleared our current chat memory, fresh slate bro!")
 
 
 def get_session_summary():
-    """Returns the condensed summary of earlier trimmed conversation turns."""
-    return _session_summary
+    """Returns the condensed summary of earlier trimmed or previous-session turns."""
+    return _ensure_session_summary()
 
 
 def _summarize_trimmed_turns(trimmed_msgs):
-    """Condenses trimmed conversation turns into _session_summary without calling the LLM."""
+    """Condenses non-trivial turns into _session_summary at whole-turn boundaries and persists it."""
     global _session_summary
+    current = _ensure_session_summary()
     snippets = []
     for msg in trimmed_msgs:
         role = msg.get("role")
         content = " ".join(msg.get("content", "").split())
         if not content:
+            continue
+        if role == "user" and content.lower().strip(".,!?") in _TRIVIAL_TURNS:
             continue
         if role == "user":
             snippets.append(f"MS: {content[:90]}")
@@ -44,15 +64,18 @@ def _summarize_trimmed_turns(trimmed_msgs):
     if not snippets:
         return
 
-    addition = " | ".join(snippets)
-    if _session_summary:
-        combined = f"{_session_summary} | {addition}"
-    else:
-        combined = addition
+    parts = [p for p in current.split(" | ") if p] + snippets
+    while len(" | ".join(parts)) > 500 and len(parts) > 1:
+        parts.pop(0)
 
-    if len(combined) > 500:
-        combined = "..." + combined[-497:]
-    _session_summary = combined
+    _session_summary = " | ".join(parts)[:500]
+    save_session_summary(_session_summary)
+
+
+def flush_session_summary():
+    """Persists active _chat_history into session_summary so short sessions survive restarts."""
+    if _chat_history:
+        _summarize_trimmed_turns(_chat_history)
 
 
 def get_chat_history():
@@ -70,8 +93,9 @@ def ask_ai(message, stream=False, use_system_prompt=True, use_history=False):
     if use_system_prompt and SYSTEM_PROMPT:
         now_str = datetime.now().strftime("%A, %b %d, %Y, %I:%M %p").replace(" 0", " ")
         sys_content = f"{SYSTEM_PROMPT}\nCurrent date & time: {now_str}"
-        if use_history and _session_summary:
-            sys_content = f"{sys_content}\n\nEarlier in this conversation: {_session_summary}"
+        summary = _ensure_session_summary()
+        if use_history and summary:
+            sys_content = f"{sys_content}\n\nEarlier in this conversation: {summary}"
         memory_ctx = get_relevant_memory_context(message)
         if memory_ctx:
             sys_content = f"{sys_content}\n\n{memory_ctx}"

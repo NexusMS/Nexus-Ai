@@ -345,6 +345,8 @@ class NexusWindow(QMainWindow):
         pill.style().polish(pill)
 
     def closeEvent(self, event):
+        from ai.llm import flush_session_summary
+        flush_session_summary()
         set_confirm_handler(None)
         super().closeEvent(event)
 

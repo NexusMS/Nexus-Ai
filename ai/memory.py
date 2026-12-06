@@ -67,7 +67,7 @@ def _load_memory():
     if _memory_cache is not None:
         return _memory_cache
 
-    default_data = {"facts": [], "episodes": [], "tasks": [], "notes": []}
+    default_data = {"facts": [], "episodes": [], "tasks": [], "notes": [], "session_summary": ""}
     if os.path.isfile(MEMORY_FILE):
         try:
             with open(MEMORY_FILE, "r", encoding="utf-8") as f:
@@ -77,6 +77,8 @@ def _load_memory():
                 default_data["episodes"] = loaded.get("episodes", []) if isinstance(loaded.get("episodes"), list) else []
                 default_data["tasks"] = loaded.get("tasks", []) if isinstance(loaded.get("tasks"), list) else []
                 default_data["notes"] = loaded.get("notes", []) if isinstance(loaded.get("notes"), list) else []
+                if isinstance(loaded.get("session_summary"), str):
+                    default_data["session_summary"] = loaded["session_summary"]
         except (json.JSONDecodeError, OSError):
             pass
 
@@ -93,6 +95,18 @@ def _save_memory():
         os.makedirs(parent, exist_ok=True)
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
         json.dump(_memory_cache, f, indent=2, ensure_ascii=False)
+
+
+def get_saved_session_summary():
+    """Returns the persisted summary from the previous session."""
+    return _load_memory().get("session_summary", "")
+
+
+def save_session_summary(summary_text):
+    """Persists the rolling conversation summary to disk for cross-session continuity."""
+    mem = _load_memory()
+    mem["session_summary"] = (summary_text or "").strip()
+    _save_memory()
 
 
 def reset_memory_cache():
