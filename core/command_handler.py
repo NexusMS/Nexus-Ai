@@ -241,34 +241,18 @@ def analyze_system_info(command, section):
 
     formatted_data = format_info(section, data)
 
-    prompt = f"""
-You are Nexus, a local PC system analyst.
+    wants_analysis = bool(re.search(r"\b(?:analy[sz]e|summari[sz]e|summary|explain|concern|health|issue|why)\b", command, re.IGNORECASE))
+    if not wants_analysis:
+        print(formatted_data)
+        return
 
-Analyze the actual system information provided below.
+    prompt = f"""Using ONLY these exact measurements for {section}, give a brief 2-4 bullet summary. Do not repeat yourself.
 
-Rules:
-1. Use ONLY the provided measurements.
-2. Explain the information in simple language.
-3. Do not invent missing measurements.
-4. Do not make unsupported claims.
-5. Distinguish between normal measurements and potential concerns.
-6. Keep the response short and useful.
-7. If information is unavailable, clearly mention that.
-8. Do not pretend to perform actions on the PC.
+{formatted_data}"""
 
-User's question:
-{command}
-
-System information section:
-{section}
-
-Actual system information:
-{formatted_data}
-"""
-
-    # Stream the AI's system analysis live as tokens arrive
+    # Stream the concise AI analysis live while respecting learned user preferences
     print("\nNexus: ", end="", flush=True)
-    ask_ai(prompt, stream=True, use_system_prompt=False)
+    ask_ai(prompt, stream=True, use_system_prompt=True)
 
 
 # ==============================

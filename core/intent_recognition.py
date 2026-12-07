@@ -481,12 +481,24 @@ def unknown_result():
 
 
 
+_SYS_QUERY_START_RE = re.compile(
+    r"^(?:please\s+|can\s+you\s+|could\s+you\s+|tell\s+me\s+|show\s+me\s+|give\s+me\s+)?"
+    r"(?:check|show|get|display|list|print|monitor|what(?:'s|\s+is|\s+are)|how(?:'s|\s+is|\s+much)|is\s+my|are\s+my)\b",
+    re.IGNORECASE,
+)
+
+
 def detect_system_intent(text):
 
     text = text.lower().strip()
 
     # "What is RAM?" is a general question, not a request about this PC
     if is_hardware_definition_question(text):
+        return None
+
+    # Ignore conversational remarks/feedback unless it's a short direct command (<=5 words) or an explicit query/command
+    word_count = len(text.split())
+    if word_count > 5 and not text.endswith("?") and not _SYS_QUERY_START_RE.match(text):
         return None
 
     # RAM
@@ -898,6 +910,11 @@ def recognize_intent(user_input):
     if past_action_result:
         return past_action_result
 
+    # Feedback / style corrections ("next time...", "don't...", "keep replies...") always go to chat + learner
+    from ai.learner import _CORRECTION_PATTERNS
+    if "?" not in user_input and any(p.search(user_input.strip()) for p in _CORRECTION_PATTERNS):
+        return {"intent": "general_question", "target": user_input.strip()}
+
     # Smart deterministic handler for file read/write anywhere & compound create+write
     smart_rw_result = detect_smart_file_rw_intent(user_input)
     if smart_rw_result:
@@ -1000,14 +1017,26 @@ def recognize_intent(user_input):
         if DEFINITION_START.match(text.strip().replace("\u2019", "'")):
             return {"intent": "general_question", "target": user_input.strip()}
 
-        # Casual greetings & small talk ("hey bro wsp", "yo", "im bored", "thanks") go straight to chat
+        # Casual greetings, reactions, & fun-time chat go straight to general_question (unless user asks for YouTube/Spotify/Google)
+        clean_chat = text.strip().replace("\u2019", "'")
         casual_pattern = re.compile(
             r"^(?:hey|hi|hello|yo|sup|wsp|wassup|what'?s up|how are you|how r u|hru|"
             r"how'?s it going|gm|gn|good morning|good afternoon|good evening|good night|"
-            r"thanks|thank you|ty|bro|brother|i'?m bored|who are you|what'?s my name)\b",
+            r"thanks|thank you|ty|bro|brother|i'?m bored|who are you|what'?s my name|"
+            r"lol|lmao|haha+|hehe|omg|bruh|wow|nice|cool|awesome|fr|ngl|tbh|guess what|"
+            r"let'?s (?:chat|talk|hang out|play a (?:game|trivia|riddle))|"
+            r"(?:i(?:'?m|\s+am)\s+)?(?:currently\s+)?playing\s+|(?:i\s+(?:play|love\s+playing|been\s+playing)|been\s+playing)\s+|"
+            r"i'?m (?:tired|happy|sad|stressed|excited|hungry|sleepy))\b",
             re.IGNORECASE
         )
-        if casual_pattern.match(text.strip().replace("\u2019", "'")):
+        fun_chat_pattern = re.compile(
+            r"\b(?:tell me a (?:joke|riddle|story|fun fact)|crack a joke|roast me|"
+            r"say something funny|motivate me|cheer me up|would you rather|"
+            r"play (?:trivia|20 questions|word game|a game with me)|what do you think)\b",
+            re.IGNORECASE
+        )
+        has_search_site = any(s in clean_chat for s in ("youtube", "spotify", "google", "github"))
+        if casual_pattern.match(clean_chat) or (not has_search_site and fun_chat_pattern.search(clean_chat)):
             return {"intent": "general_question", "target": user_input.strip()}
 
         # Personal facts/preferences ("my favorite spotify playlist is MS", "my birthday is...") are chat + memory, not commands
@@ -1036,7 +1065,8 @@ Classify the user's request using ONLY these intents:
    Put the application name in "target" (for example, "close discord" -> "discord").
 
 3. general_question
-   User greets you, makes casual conversation (like "hey bro wsp"), asks a general question, or requests an explanation.
+   User greets you, makes casual/fun conversation (jokes, riddles, games, banter, reactions, opinions), gives feedback, or asks a general question.
+   IMPORTANT: If the user is just chatting or joking (NOT clearly asking to run a PC, app, file, or web action), ALWAYS choose general_question.
 
 3. system_info
    User asks about their local PC, hardware, Windows,
@@ -1075,6 +1105,7 @@ Classify the user's request using ONLY these intents:
 5. web_search
    User wants to search Google, YouTube, Spotify, or GitHub for something.
    Set "engine" to one of: google, youtube, spotify, github — and put ONLY the search query in "target".
+   Do NOT use web_search/spotify when the user is talking about a video game or what they are playing (like "playing wuthering waves" or "i play valorant") -> use general_question instead.
 
    Examples:
    "Look up Python tutorials on YouTube" -> {{"intent": "web_search", "engine": "youtube", "target": "Python tutorials"}}

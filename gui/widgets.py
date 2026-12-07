@@ -120,17 +120,31 @@ class ChatBubble(QWidget):
         self.body_lbl.setStyleSheet(f"color: {NEXUS_THEME['text']}; font-size: 13px; border: none;")
         self.body_lbl.setText(text)
 
-    @staticmethod
-    def _format_output(raw):
-        lines = []
+    _STATUS_LINES = {
+        "Nexus: Understanding your request...",
+        "Nexus: Thinking...",
+        "Nexus: Checking your PC...",
+        "Nexus: Building a Windows command for that...",
+        "Nexus: Generating content...",
+    }
+
+    @classmethod
+    def _format_output(cls, raw):
+        status_seen = []
+        answer_lines = []
         for line in raw.replace("\r\n", "\n").split("\n"):
             stripped = line.strip()
-            if stripped == "Nexus: Understanding your request...":
+            if stripped in cls._STATUS_LINES:
+                status_seen.append(stripped[7:] if stripped.startswith("Nexus: ") else stripped)
                 continue
             if line.startswith("Nexus: "):
                 line = line[7:]
-            lines.append(line)
-        return "\n".join(lines).strip()
+            answer_lines.append(line)
+
+        answer = "\n".join(answer_lines).strip()
+        if answer:
+            return answer
+        return status_seen[-1] if status_seen else ""
 
 
 class SystemVitalsCard(QFrame):

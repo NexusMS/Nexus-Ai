@@ -1,3 +1,4 @@
+import re
 import sys
 import threading
 import urllib.request
@@ -66,6 +67,12 @@ class _TopBar(QFrame):
         self.drawer_btn.clicked.connect(parent_window.toggle_right_drawer)
         lay.addWidget(self.drawer_btn, 0, Qt.AlignVCenter)
 
+        self.mini_btn = QPushButton("Mini")
+        self.mini_btn.setProperty("class", "QuickBtn")
+        self.mini_btn.setCursor(Qt.PointingHandCursor)
+        self.mini_btn.clicked.connect(parent_window.toggle_mini_mode)
+        lay.addWidget(self.mini_btn, 0, Qt.AlignVCenter)
+
         min_btn = QPushButton("─")
         min_btn.setProperty("class", "WinBtn")
         min_btn.setFixedSize(34, 28)
@@ -111,10 +118,13 @@ class NexusWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(f"{ASSISTANT_NAME} {VERSION}")
         self.setWindowIcon(make_nexus_icon(32))
-        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
+        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground, False)
         self.resize(1160, 720)
         self.setMinimumSize(940, 600)
+        self._mini_mode = False
+        self._full_geometry = None
+        self._last_cmd_launched_external = False
 
         self._signals = _BridgeSignals()
         self._signals.chunk_received.connect(self._on_chunk)
@@ -259,7 +269,46 @@ class NexusWindow(QMainWindow):
     def toggle_right_drawer(self):
         self.right_drawer.setVisible(not self.right_drawer.isVisible())
 
+    def toggle_mini_mode(self):
+        self.set_mini_mode(not self._mini_mode)
+
+    def set_mini_mode(self, enabled):
+        if enabled == self._mini_mode:
+            return
+        self._mini_mode = enabled
+        if enabled:
+            if not self.isMaximized():
+                self._full_geometry = self.geometry()
+            self.showNormal()
+            self._select_tab(0)
+            self.left_sidebar.hide()
+            self.right_drawer.hide()
+            self.top_bar.drawer_btn.hide()
+            self.top_bar.status_pill.hide()
+            self.top_bar.mini_btn.setText("Expand")
+            self.setMinimumSize(440, 240)
+            w, h = 500, 300
+            self.resize(w, h)
+            screen = QApplication.primaryScreen()
+            if screen is not None:
+                avail = screen.availableGeometry()
+                self.move(avail.right() - w - 16, avail.bottom() - h - 16)
+        else:
+            self.left_sidebar.show()
+            self.right_drawer.show()
+            self.top_bar.drawer_btn.show()
+            self.top_bar.status_pill.show()
+            self.top_bar.mini_btn.setText("Mini")
+            self.setMinimumSize(940, 600)
+            if self._full_geometry is not None:
+                self.setGeometry(self._full_geometry)
+            else:
+                self.resize(1160, 720)
+
     def toggle_maximize(self):
+        if self._mini_mode:
+            self.set_mini_mode(False)
+            return
         if self.isMaximized():
             self.showNormal()
         else:
@@ -278,6 +327,9 @@ class NexusWindow(QMainWindow):
             self._select_tab(0)
 
         self._busy = True
+        self._last_cmd_launched_external = bool(
+            re.match(r"^(?:(?:please|can you|could you)\s+)*(?:open|launch|start|run|play|search)\b", cmd, re.IGNORECASE)
+        )
         self.chat_view.set_busy(True)
         self.chat_view.add_user_message(cmd)
         self.chat_view.start_nexus_stream()
@@ -302,6 +354,9 @@ class NexusWindow(QMainWindow):
         self.right_drawer.refresh()
         self.memory_view.refresh()
         self.tasks_view.refresh()
+        if should_continue and self._last_cmd_launched_external:
+            self._last_cmd_launched_external = False
+            self.set_mini_mode(True)
         if not should_continue:
             QTimer.singleShot(350, self.close)
 
@@ -352,7 +407,13 @@ class NexusWindow(QMainWindow):
 
 
 def launch_gui():
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Nexus.AI.1.4v")
+    except Exception:
+        pass
     app = QApplication.instance() or QApplication(sys.argv)
+    app.setWindowIcon(make_nexus_icon(32))
     app.setStyleSheet(build_stylesheet())
     win = NexusWindow()
     win.show()
