@@ -6,12 +6,13 @@ import re
 import sqlite3
 import threading
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from config import MEMORY_FILE, OLLAMA_URL
 
 EMBED_MODEL = "nomic-embed-text"
 _embed_model_available = None
+_backfill_started = False
 
 _DEFAULT_MEMORY_FILE = MEMORY_FILE
 DB_FILE = os.path.join(os.path.dirname(MEMORY_FILE), "nexus.db")
@@ -170,6 +171,8 @@ def _connect_db():
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(facts)").fetchall()}
     if "embedding" not in cols:
         conn.execute("ALTER TABLE facts ADD COLUMN embedding TEXT")
+    if "expires_at" not in cols:
+        conn.execute("ALTER TABLE facts ADD COLUMN expires_at TEXT")
     return conn
 
 
@@ -271,6 +274,8 @@ def _load_memory():
                         item["previous"] = row["previous"]
                     if row["last_recalled"]:
                         item["last_recalled"] = row["last_recalled"]
+                    if "expires_at" in row.keys() and row["expires_at"]:
+                        item["expires_at"] = row["expires_at"]
                     if "embedding" in row.keys() and row["embedding"]:
                         try:
                             emb = json.loads(row["embedding"])
@@ -327,8 +332,8 @@ def _save_memory():
                 for fact in _memory_cache.get("facts", []):
                     emb_json = json.dumps(fact["embedding"]) if isinstance(fact.get("embedding"), list) else None
                     cur = conn.execute(
-                        "INSERT INTO facts (text, keywords, category, importance, confidence, slot_key, recall_count, previous, created_at, updated_at, last_recalled, embedding) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "INSERT INTO facts (text, keywords, category, importance, confidence, slot_key, recall_count, previous, created_at, updated_at, last_recalled, embedding, expires_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (
                             fact.get("text", ""),
                             json.dumps(fact.get("keywords", []), ensure_ascii=False),
@@ -342,6 +347,7 @@ def _save_memory():
                             fact.get("updated_at", ""),
                             fact.get("last_recalled", ""),
                             emb_json,
+                            fact.get("expires_at"),
                         ),
                     )
                     fact["id"] = cur.lastrowid
@@ -452,10 +458,67 @@ def _cosine_similarity(a, b):
 
 def reset_memory_cache():
     """Clears the RAM cache (used when switching MEMORY_FILE in tests)."""
-    global _memory_cache, _keyword_index, _embed_model_available
+    global _memory_cache, _keyword_index, _embed_model_available, _backfill_started
     _memory_cache = None
     _keyword_index = {}
     _embed_model_available = None
+    _backfill_started = False
+
+
+def _infer_expiry_date(text):
+    """Returns YYYY-MM-DD for time-bound events (today/tomorrow/next week), else None."""
+    lower = (text or "").lower()
+    # Never expire recurring annual/profile dates like birthdays
+    if re.search(r"\b(?:birthday|bday)\b", lower):
+        return None
+    today = datetime.now().date()
+    if re.search(r"\b(?:today|tonight)\b", lower):
+        return today.strftime("%Y-%m-%d")
+    if re.search(r"\btomorrow\b", lower):
+        return (today + timedelta(days=1)).strftime("%Y-%m-%d")
+    if re.search(r"\b(?:this|next)\s+week\b", lower):
+        return (today + timedelta(days=7)).strftime("%Y-%m-%d")
+    if re.search(r"\b(?:this|next)\s+month\b", lower):
+        return (today + timedelta(days=30)).strftime("%Y-%m-%d")
+    return None
+
+
+def _is_fact_expired(fact, today_str=None):
+    exp = fact.get("expires_at")
+    if not exp:
+        return False
+    today_str = today_str or datetime.now().strftime("%Y-%m-%d")
+    return str(exp) < today_str
+
+
+def backfill_missing_embeddings():
+    """Generates semantic embeddings for older facts that don't have one yet."""
+    mem = _load_memory()
+    facts = mem.get("facts", [])
+    updated = 0
+    for fact in facts:
+        if _embed_model_available is False:
+            break
+        if not fact.get("embedding") and not _is_fact_expired(fact):
+            vec = _try_embed_fact(fact.get("text", ""))
+            if vec:
+                with _mem_lock:
+                    fact["embedding"] = vec
+                updated += 1
+    if updated:
+        _save_memory()
+    return updated
+
+
+def backfill_missing_embeddings_async():
+    """Runs embedding backfill quietly once per session without delaying chat."""
+    global _backfill_started
+    if _backfill_started or _embed_model_available is False:
+        return None
+    _backfill_started = True
+    t = threading.Thread(target=backfill_missing_embeddings, daemon=True)
+    t.start()
+    return t
 
 
 def _classify_fact(text):
@@ -565,6 +628,7 @@ def remember_fact(text, quiet=False, category=None, importance=None, slot_key=No
         "slot_key": s_key,
         "recall_count": 0,
         "embedding": _try_embed_fact(fact_text),
+        "expires_at": _infer_expiry_date(fact_text),
         "created_at": now_str,
         "updated_at": now_str,
     })
@@ -905,36 +969,42 @@ def get_relevant_memory_context(query, max_facts=5, max_episodes=6):
     episodes = mem.get("episodes", [])
     pending_tasks = [t["text"] for t in mem["tasks"] if not t.get("done")]
 
+    if facts and any(not f.get("embedding") for f in facts):
+        backfill_missing_embeddings_async()
+
     selected_facts = []
     q_tokens = _tokenize(query)
-    if facts:
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    active_idxs = {idx for idx, f in enumerate(facts) if not _is_fact_expired(f, today_str)}
+    if active_idxs:
         wants_hardware = bool(q_tokens & _HARDWARE_QUERY_HINTS)
         scores = {}
         for token in q_tokens:
             for idx in _keyword_index.get(token, ()):
-                scores[idx] = scores.get(idx, 0) + 1.5
+                if idx in active_idxs:
+                    scores[idx] = scores.get(idx, 0) + 1.5
 
         fts_fact_scores = _fts_search_ids("facts_fts", query, limit=max_facts * 2)
         if fts_fact_scores:
-            id_to_idx = {f.get("id"): idx for idx, f in enumerate(facts) if f.get("id") is not None}
+            id_to_idx = {f.get("id"): idx for idx, f in enumerate(facts) if f.get("id") is not None and idx in active_idxs}
             for row_id, bm_score in fts_fact_scores.items():
                 idx = id_to_idx.get(row_id)
                 if idx is not None:
                     scores[idx] = scores.get(idx, 0) + bm_score
 
-        if any(f.get("embedding") for f in facts):
+        if any(facts[i].get("embedding") for i in active_idxs):
             q_vec = _try_embed_fact(query)
             if q_vec:
-                for idx, f in enumerate(facts):
-                    f_vec = f.get("embedding")
+                for idx in active_idxs:
+                    f_vec = facts[idx].get("embedding")
                     if f_vec:
                         cos = _cosine_similarity(q_vec, f_vec)
                         if cos >= 0.42:
                             scores[idx] = scores.get(idx, 0) + (cos - 0.35) * 6.0
 
         if wants_hardware:
-            for idx, f in enumerate(facts):
-                if f.get("category") == "hardware":
+            for idx in active_idxs:
+                if facts[idx].get("category") == "hardware":
                     scores[idx] = scores.get(idx, 0) + 3.0
 
         if scores:
@@ -953,9 +1023,9 @@ def get_relevant_memory_context(query, max_facts=5, max_episodes=6):
                 facts[i]["recall_count"] = facts[i].get("recall_count", 0) + 1
                 facts[i]["last_recalled"] = now_stamp
         else:
-            # No keyword overlap -> include top facts by importance, confidence & recency
+            # No keyword overlap -> include top active facts by importance, confidence & recency
             ranked_all = sorted(
-                range(len(facts)),
+                active_idxs,
                 key=lambda i: (
                     facts[i].get("importance", 3) + (0.5 if facts[i].get("confidence", "confirmed") == "confirmed" else 0.0),
                     i,
