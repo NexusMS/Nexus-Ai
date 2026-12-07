@@ -941,6 +941,41 @@ def detect_reminder_intent(user_input):
     return None
 
 
+def detect_clipboard_intent(user_input):
+    """Detects on-demand Windows clipboard commands (show, save to file, or AI explain/fix/summarize)."""
+    cleaned = user_input.strip().rstrip("?!.")
+    text = cleaned.lower()
+
+    if not re.search(r"\b(?:clipboard|what\s+i\s+copied|what\s+did\s+i\s+copy|copied\s+(?:text|code|error|msg|message|snippet|log|content))\b", text):
+        return None
+
+    # 1. Save / write / append clipboard to a file: "save clipboard to notes.txt"
+    save_m = re.match(
+        r"^(?:(?:please|can you)\s+)?(?:save|write|append|put|copy)\s+(?:my\s+)?(?:clipboard|what\s+i\s+copied|copied\s+\w+)\s+(?:into|to|in)\s+(?:the\s+)?(?:file\s+)?([\"'][^\"']+[\"']|[^\s]+)\s*$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if save_m:
+        dest = _clean_file_token(save_m.group(1))
+        if _looks_like_file_target(dest):
+            return {
+                "intent": "clipboard",
+                "action": "append" if text.startswith("append") else "save",
+                "target": dest,
+            }
+
+    # 2. Show raw clipboard: "show clipboard", "what did i copy", "read my clipboard"
+    if re.match(
+        r"^(?:(?:please|can you)\s+)?(?:what\s+(?:did\s+i\s+copy|is\s+(?:in|on)\s+(?:my\s+)?clipboard)|(?:show|read|print|display|check)\s+(?:my\s+)?clipboard)\s*$",
+        cleaned,
+        re.IGNORECASE,
+    ):
+        return {"intent": "clipboard", "action": "show", "target": ""}
+
+    # 3. AI action on clipboard ("explain what I copied", "fix this copied error", "summarize my clipboard")
+    return {"intent": "clipboard", "action": "ai", "target": cleaned}
+
+
 def recognize_intent(user_input):
 
     if not isinstance(user_input, str) or not user_input.strip():
@@ -956,6 +991,11 @@ def recognize_intent(user_input):
     reminder_result = detect_reminder_intent(user_input)
     if reminder_result:
         return reminder_result
+
+    # Check on-demand Windows clipboard commands ("explain what I copied", "save clipboard to notes.txt")
+    clipboard_result = detect_clipboard_intent(user_input)
+    if clipboard_result:
+        return clipboard_result
 
     # Check AI file summarize/explain requests (e.g. "summarize config.py", "explain ai/llm.py")
     file_ai_result = detect_file_ai_intent(user_input)

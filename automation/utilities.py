@@ -32,6 +32,25 @@ def _copy_image_to_clipboard(image):
         win32clipboard.CloseClipboard()
 
 
+def get_clipboard_text(max_chars=4000):
+    """Reads text safely from the Windows clipboard on demand (capped for fast LLM speed)."""
+    try:
+        import win32clipboard
+        import win32con
+
+        win32clipboard.OpenClipboard()
+        try:
+            if win32clipboard.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT):
+                data = win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT)
+                if isinstance(data, str):
+                    return data[:max_chars], len(data) > max_chars
+            return "", False
+        finally:
+            win32clipboard.CloseClipboard()
+    except Exception:
+        return "", False
+
+
 def take_screenshot(copy_to_clipboard=False):
     """Captures the screen, saves a PNG into SCREENSHOTS_DIR, and optionally copies it to clipboard."""
     try:

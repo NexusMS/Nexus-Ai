@@ -838,6 +838,38 @@ def _execute_intent_result(result, command):
         else:
             print("Nexus: Unsupported reminder action.")
 
+    elif intent == "clipboard":
+
+        from automation.utilities import get_clipboard_text
+        clip_text, was_truncated = get_clipboard_text(max_chars=4000)
+        if not clip_text.strip():
+            print("Nexus: Your clipboard is empty (or doesn't contain readable text).")
+            return
+
+        action = result.get("action")
+        if action == "show":
+            print("Nexus: Clipboard contents:")
+            print("-" * 45)
+            print(clip_text)
+            if was_truncated:
+                print("... [truncated to 4000 characters]")
+            print("-" * 45)
+        elif action in ("save", "append"):
+            clean_dest = target.strip()
+            if write_file(clean_dest, clip_text, append=(action == "append")):
+                record_episode(f"{'Appended' if action == 'append' else 'Saved'} clipboard to {clean_dest}")
+        else:
+            note = " (truncated to first 4000 chars)" if was_truncated else ""
+            prompt = (
+                f"User request: {target}\n\n"
+                f"Clipboard contents{note}:\n```\n{clip_text}\n```\n\n"
+                "Respond clearly and concisely based on the clipboard contents above."
+            )
+            print("\nNexus: Thinking...")
+            print("\nNexus: ", end="", flush=True)
+            ask_ai(prompt, stream=True, use_system_prompt=True)
+            record_episode(f"Analyzed clipboard ({target[:40]})")
+
     elif intent == "file_ai":
 
         if isinstance(target, str) and target.strip():
