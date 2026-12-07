@@ -280,6 +280,11 @@ def start_timer(seconds):
         print("Nexus: Timer duration must be greater than 0 seconds.")
         return
 
+    from core.ui_bridge import launch_utility_in_ui
+    if launch_utility_in_ui("timer", seconds):
+        print(f"Nexus: Started timer for {format_duration(seconds)}.")
+        return
+
     try:
         subprocess.Popen(
             [sys.executable, "-m", "automation.utilities", "--timer", str(seconds)],
@@ -422,6 +427,11 @@ def _run_stopwatch_gui(auto_close_ms=None):
 
 def start_stopwatch():
     """Opens a live visual Stopwatch window."""
+    from core.ui_bridge import launch_utility_in_ui
+    if launch_utility_in_ui("stopwatch", 0):
+        print("Nexus: Started live stopwatch.")
+        return
+
     try:
         subprocess.Popen(
             [sys.executable, "-m", "automation.utilities", "--stopwatch"],

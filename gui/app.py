@@ -3,7 +3,7 @@ import sys
 import threading
 import urllib.request
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -19,10 +19,16 @@ from PySide6.QtWidgets import (
 
 from ai.llm import clear_chat_history
 from config import ASSISTANT_NAME, MODEL, NEXUS_THEME, OLLAMA_URL, SPOTIFY_PLAYLISTS, VERSION
-from core.ui_bridge import run_command_async, set_confirm_handler
+from core.ui_bridge import run_command_async, set_confirm_handler, set_utility_handler
 from gui.theme import build_stylesheet, make_nexus_icon, make_nexus_pixmap
 from gui.views import ChatView, ControlsView, MemoryView, TasksNotesView
-from gui.widgets import ConfirmDialog, RightDrawer, SystemVitalsCard
+from gui.widgets import (
+    ConfirmDialog,
+    FloatingUtilityPopup,
+    RightDrawer,
+    SystemVitalsCard,
+    TimerStopwatchWidget,
+)
 
 
 class _BridgeSignals(QObject):
@@ -30,6 +36,7 @@ class _BridgeSignals(QObject):
     command_finished = Signal(bool)
     confirm_requested = Signal(str, object)
     ollama_status = Signal(bool)
+    utility_requested = Signal(str, int)
 
 
 class _TopBar(QFrame):
@@ -137,9 +144,13 @@ class NexusWindow(QMainWindow):
         self._signals.command_finished.connect(self._on_command_finished)
         self._signals.confirm_requested.connect(self._on_confirm_dialog)
         self._signals.ollama_status.connect(self._update_status_pill)
+        self._signals.utility_requested.connect(self._open_utility_widget)
 
         self._busy = False
+        self._active_utility = None
+        self._floating_utility = None
         set_confirm_handler(self._gui_confirm_handler)
+        set_utility_handler(lambda kind, val: self._signals.utility_requested.emit(kind, val))
 
         root_frame = QFrame()
         root_frame.setObjectName("RootFrame")
@@ -337,6 +348,7 @@ class NexusWindow(QMainWindow):
         self._busy = True
         self._last_cmd_launched_external = bool(
             re.match(r"^(?:(?:please|can you|could you)\s+)*(?:open|launch|start|run|play|search)\b", cmd, re.IGNORECASE)
+            and not re.search(r"\b(?:timer|stopwatch)\b", cmd, re.IGNORECASE)
         )
         self.chat_view.set_busy(True)
         self.chat_view.add_user_message(cmd)
@@ -414,10 +426,58 @@ class NexusWindow(QMainWindow):
         if app is not None:
             app.quit()
 
+    def _open_utility_widget(self, kind, value):
+        self._close_utility_widget()
+        self._active_utility = TimerStopwatchWidget(mode=kind, total_seconds=value)
+        self._active_utility.close_requested.connect(self._close_utility_widget)
+        if self.isMinimized():
+            self._detach_utility_popup()
+        else:
+            self.right_drawer.show()
+            self.right_drawer.dock_utility_widget(self._active_utility)
+
+    def _detach_utility_popup(self):
+        if self._active_utility is None:
+            return
+        self.right_drawer.clear_utility_slot()
+        if self._floating_utility is not None:
+            self._floating_utility.close()
+        self._floating_utility = FloatingUtilityPopup(self._active_utility)
+        self._floating_utility.show()
+
+    def _dock_utility_back(self):
+        if self._active_utility is None:
+            return
+        if self._floating_utility is not None:
+            self._active_utility.setParent(None)
+            self._floating_utility.close()
+            self._floating_utility = None
+        self.right_drawer.dock_utility_widget(self._active_utility)
+
+    def _close_utility_widget(self):
+        self.right_drawer.clear_utility_slot()
+        if self._floating_utility is not None:
+            self._floating_utility.close()
+            self._floating_utility = None
+        if self._active_utility is not None:
+            self._active_utility.stop()
+            self._active_utility.deleteLater()
+            self._active_utility = None
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.WindowStateChange and self._active_utility is not None:
+            if self.isMinimized():
+                self._detach_utility_popup()
+            else:
+                self._dock_utility_back()
+        super().changeEvent(event)
+
     def closeEvent(self, event):
         from ai.llm import flush_session_summary
         flush_session_summary()
+        self._close_utility_widget()
         set_confirm_handler(None)
+        set_utility_handler(None)
         super().closeEvent(event)
 
 

@@ -4,6 +4,7 @@ import threading
 
 _confirm_handler = None
 _output_handler = None
+_utility_handler = None
 _exec_lock = threading.Lock()
 
 
@@ -11,6 +12,20 @@ def set_confirm_handler(handler):
     """Registers a GUI confirmation callback fn(prompt: str) -> bool (None restores CLI input)."""
     global _confirm_handler
     _confirm_handler = handler
+
+
+def set_utility_handler(handler):
+    """Registers a GUI utility callback fn(kind: str, value: int) for in-app timer/stopwatch."""
+    global _utility_handler
+    _utility_handler = handler
+
+
+def launch_utility_in_ui(kind, value=0):
+    """Routes timer/stopwatch to the running Nexus GUI if registered; returns True if handled."""
+    if _utility_handler is not None:
+        _utility_handler(kind, int(value or 0))
+        return True
+    return False
 
 
 def set_output_handler(handler):

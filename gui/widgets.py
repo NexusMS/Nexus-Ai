@@ -1,7 +1,9 @@
 import os
+import time
 import psutil
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -247,6 +249,12 @@ class RightDrawer(QFrame):
         root.setContentsMargins(14, 14, 14, 14)
         root.setSpacing(10)
 
+        # Slot for live in-app Timer / Stopwatch popup card when Nexus is open
+        self.utility_slot = QVBoxLayout()
+        self.utility_slot.setContentsMargins(0, 0, 0, 0)
+        self.utility_slot.setSpacing(6)
+        root.addLayout(self.utility_slot)
+
         hdr_row = QHBoxLayout()
         hdr_row.setContentsMargins(0, 0, 0, 0)
         hdr_lbl = QLabel("Recent Activity")
@@ -279,6 +287,19 @@ class RightDrawer(QFrame):
 
         root.addWidget(self.body, 1)
         self.refresh()
+
+    def dock_utility_widget(self, widget):
+        self.clear_utility_slot()
+        if widget is not None:
+            self.utility_slot.addWidget(widget)
+            widget.show()
+
+    def clear_utility_slot(self):
+        while self.utility_slot.count():
+            item = self.utility_slot.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.setParent(None)
 
     def _toggle_body(self):
         visible = not self.body.isVisible()
@@ -366,3 +387,244 @@ class ConfirmDialog(QDialog):
         btns.addWidget(cancel_btn)
         btns.addWidget(yes_btn)
         lay.addLayout(btns)
+
+
+class TimerStopwatchWidget(QFrame):
+    """Live Timer / Stopwatch card that docks inside Nexus and floats independently when minimized."""
+
+    close_requested = Signal()
+
+    def __init__(self, mode="timer", total_seconds=0, parent=None):
+        super().__init__(parent)
+        self.mode = mode
+        self.total_seconds = max(1, int(total_seconds)) if mode == "timer" else 0
+        self.remaining = float(self.total_seconds)
+        self.elapsed = 0.0
+        self.running = True
+        self.finished = False
+        self._last_tick = time.monotonic()
+
+        t = NEXUS_THEME
+        self.setStyleSheet(
+            f"QFrame {{ background-color: {t['bg']}; border: 1px solid {t['accent']}; border-radius: 10px; }}"
+        )
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 12)
+        lay.setSpacing(7)
+
+        hdr = QHBoxLayout()
+        hdr.setContentsMargins(0, 0, 0, 0)
+        title_txt = "Timer" if mode == "timer" else "Stopwatch"
+        self.title_lbl = QLabel(title_txt)
+        self.title_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #E2E8F0; border: none;")
+        self.status_lbl = QLabel("● Running")
+        self.status_lbl.setStyleSheet(f"color: {t['status']}; font-size: 10px; font-weight: 600; border: none;")
+
+        close_b = QPushButton("×")
+        close_b.setFixedSize(20, 20)
+        close_b.setStyleSheet(
+            f"QPushButton {{ background: transparent; border: none; color: {t['muted']}; font-size: 14px; }}"
+            f"QPushButton:hover {{ color: #FFFFFF; }}"
+        )
+        close_b.clicked.connect(self.close_requested.emit)
+
+        hdr.addWidget(self.title_lbl)
+        hdr.addSpacing(6)
+        hdr.addWidget(self.status_lbl)
+        hdr.addStretch(1)
+        hdr.addWidget(close_b)
+        lay.addLayout(hdr)
+
+        self.clock_lbl = QLabel(self._format_display())
+        self.clock_lbl.setAlignment(Qt.AlignCenter)
+        self.clock_lbl.setStyleSheet(
+            "font-family: 'Consolas', monospace; font-size: 24px; font-weight: 700; color: #E2E8F0; border: none;"
+        )
+        lay.addWidget(self.clock_lbl)
+
+        self.progress = None
+        if mode == "timer":
+            self.progress = QProgressBar()
+            self.progress.setRange(0, 1000)
+            self.progress.setValue(1000)
+            self.progress.setTextVisible(False)
+            self.progress.setStyleSheet(
+                f"QProgressBar {{ background-color: {t['border']}; border: none; border-radius: 2px; max-height: 4px; min-height: 4px; }}"
+                f"QProgressBar::chunk {{ background-color: {t['accent']}; border-radius: 2px; }}"
+            )
+            lay.addWidget(self.progress)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(6)
+
+        self.toggle_btn = QPushButton("Pause")
+        self.toggle_btn.setProperty("class", "AccentBtn")
+        self.toggle_btn.setStyleSheet("padding: 5px 10px; font-size: 11px;")
+        self.toggle_btn.clicked.connect(self._toggle_run)
+
+        extra_label = "+1m" if mode == "timer" else "Lap"
+        self.extra_btn = QPushButton(extra_label)
+        self.extra_btn.setProperty("class", "QuickBtn")
+        self.extra_btn.setStyleSheet("padding: 5px 8px; font-size: 11px;")
+        self.extra_btn.clicked.connect(self._on_extra)
+
+        reset_btn = QPushButton("Reset")
+        reset_btn.setProperty("class", "QuickBtn")
+        reset_btn.setStyleSheet("padding: 5px 8px; font-size: 11px;")
+        reset_btn.clicked.connect(self._reset)
+
+        btn_row.addWidget(self.toggle_btn)
+        btn_row.addWidget(self.extra_btn)
+        btn_row.addWidget(reset_btn)
+        lay.addLayout(btn_row)
+
+        self.lap_lbl = QLabel("")
+        self.lap_lbl.setWordWrap(True)
+        self.lap_lbl.setStyleSheet(f"color: {t['muted']}; font-size: 11px; border: none;")
+        self.lap_lbl.hide()
+        lay.addWidget(self.lap_lbl)
+
+        self._tick_timer = QTimer(self)
+        self._tick_timer.timeout.connect(self._on_tick)
+        self._tick_timer.start(50)
+
+    def _format_display(self):
+        if self.mode == "timer":
+            secs = max(0, int(round(self.remaining)))
+            h, rem = divmod(secs, 3600)
+            m, s = divmod(rem, 60)
+            return f"{h:02d}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+        m, rem = divmod(self.elapsed, 60.0)
+        return f"{int(m):02d}:{rem:05.2f}"
+
+    def _toggle_run(self):
+        if self.mode == "timer" and self.finished:
+            return
+        self.running = not self.running
+        self._last_tick = time.monotonic()
+        self.toggle_btn.setText("Pause" if self.running else "Resume")
+        self.status_lbl.setText("● Running" if self.running else "● Paused")
+        color = NEXUS_THEME["status"] if self.running else NEXUS_THEME["paused"]
+        self.status_lbl.setStyleSheet(f"color: {color}; font-size: 10px; font-weight: 600; border: none;")
+
+    def _on_extra(self):
+        if self.mode == "timer":
+            self.remaining += 60.0
+            self.total_seconds += 60
+            self.finished = False
+            self.clock_lbl.setText(self._format_display())
+        else:
+            self.lap_lbl.setText(f"Last Lap: {self._format_display()}")
+            self.lap_lbl.show()
+
+    def _reset(self):
+        self._last_tick = time.monotonic()
+        self.running = True
+        self.finished = False
+        if self.mode == "timer":
+            self.remaining = float(self.total_seconds)
+            if self.progress:
+                self.progress.setValue(1000)
+        else:
+            self.elapsed = 0.0
+            self.lap_lbl.hide()
+        self.toggle_btn.setText("Pause")
+        self.status_lbl.setText("● Running")
+        self.status_lbl.setStyleSheet(f"color: {NEXUS_THEME['status']}; font-size: 10px; font-weight: 600; border: none;")
+        self.clock_lbl.setText(self._format_display())
+
+    def _on_tick(self):
+        now = time.monotonic()
+        dt = now - self._last_tick
+        self._last_tick = now
+        if not self.running:
+            return
+
+        if self.mode == "timer":
+            self.remaining = max(0.0, self.remaining - dt)
+            self.clock_lbl.setText(self._format_display())
+            if self.progress and self.total_seconds > 0:
+                self.progress.setValue(int(1000 * (self.remaining / self.total_seconds)))
+            if self.remaining <= 0 and not self.finished:
+                self.finished = True
+                self.running = False
+                self.status_lbl.setText("● Time's up!")
+                self.status_lbl.setStyleSheet(f"color: {NEXUS_THEME['paused']}; font-size: 10px; font-weight: 700; border: none;")
+                self.toggle_btn.setText("Done")
+                try:
+                    import winsound
+                    winsound.Beep(1000, 250)
+                except Exception:
+                    pass
+        else:
+            self.elapsed += dt
+            self.clock_lbl.setText(self._format_display())
+
+    def stop(self):
+        self._tick_timer.stop()
+
+
+class FloatingUtilityPopup(QWidget):
+    """Independent always-on-top floating window for Timer/Stopwatch when Nexus is minimized."""
+
+    def __init__(self, utility_widget):
+        super().__init__(None)
+        self._drag_pos = None
+        t = NEXUS_THEME
+        self.setWindowTitle("Nexus Timer")
+        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setFixedWidth(275)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        frame = QFrame()
+        frame.setStyleSheet(
+            f"QFrame {{ background-color: {t['surface']}; border: 1px solid {t['accent']}; border-radius: 12px; }}"
+        )
+        f_lay = QVBoxLayout(frame)
+        f_lay.setContentsMargins(10, 8, 10, 10)
+        f_lay.setSpacing(6)
+
+        bar = QHBoxLayout()
+        bar.setContentsMargins(2, 0, 0, 0)
+        lbl = QLabel("NEXUS")
+        lbl.setStyleSheet(f"color: {t['muted']}; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; border: none;")
+        min_btn = QPushButton("─")
+        min_btn.setFixedSize(24, 22)
+        min_btn.setStyleSheet(
+            f"QPushButton {{ background: transparent; border: none; color: {t['text']}; font-size: 12px; }}"
+            f"QPushButton:hover {{ background-color: {t['border']}; border-radius: 5px; }}"
+        )
+        min_btn.clicked.connect(self.showMinimized)
+
+        bar.addWidget(lbl)
+        bar.addStretch(1)
+        bar.addWidget(min_btn)
+        f_lay.addLayout(bar)
+
+        self.content_lay = QVBoxLayout()
+        self.content_lay.setContentsMargins(0, 0, 0, 0)
+        self.content_lay.addWidget(utility_widget)
+        f_lay.addLayout(self.content_lay)
+        outer.addWidget(frame)
+
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            self.adjustSize()
+            self.move(avail.right() - self.width() - 18, avail.bottom() - self.height() - 18)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            event.accept()
+
+    def mouseMoveEvent(self, event):
+        if self._drag_pos is not None and event.buttons() & Qt.LeftButton:
+            self.move(event.globalPosition().toPoint() - self._drag_pos)
+            event.accept()
+
+    def mouseReleaseEvent(self, event):
+        self._drag_pos = None
