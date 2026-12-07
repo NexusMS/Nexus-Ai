@@ -739,6 +739,14 @@ def record_episode(summary, kind="action"):
     return True
 
 
+def clear_episodes():
+    """Clears recent activity episodes from memory and SQLite."""
+    with _mem_lock:
+        mem = _load_memory()
+        mem["episodes"] = []
+        _save_memory()
+
+
 def ensure_hardware_memory():
     """Saves MS's basic PC hardware profile once into long-term memory for contextual advice."""
     try:

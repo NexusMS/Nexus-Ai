@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ai.memory import _load_memory
+from ai.memory import _load_memory, clear_episodes
 from config import NEXUS_THEME, USER_NAME
 from gui.theme import make_nexus_pixmap
 
@@ -243,7 +243,7 @@ class RightDrawer(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("RightDrawer")
-        self.setFixedWidth(260)
+        self.setFixedWidth(275)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 14, 14, 14)
@@ -257,8 +257,16 @@ class RightDrawer(QFrame):
 
         hdr_row = QHBoxLayout()
         hdr_row.setContentsMargins(0, 0, 0, 0)
+        hdr_row.setSpacing(6)
         hdr_lbl = QLabel("Recent Activity")
         hdr_lbl.setStyleSheet("font-size: 13px; font-weight: 700; color: #E2E8F0;")
+
+        self.clear_btn = QPushButton("Clear")
+        self.clear_btn.setProperty("class", "QuickBtn")
+        self.clear_btn.setCursor(Qt.PointingHandCursor)
+        self.clear_btn.setStyleSheet("padding: 2px 8px; font-size: 10px; border-radius: 6px;")
+        self.clear_btn.clicked.connect(self._on_clear)
+
         self.collapse_btn = QPushButton("⌄")
         self.collapse_btn.setFixedSize(24, 24)
         self.collapse_btn.setStyleSheet(
@@ -268,6 +276,7 @@ class RightDrawer(QFrame):
         self.collapse_btn.clicked.connect(self._toggle_body)
         hdr_row.addWidget(hdr_lbl)
         hdr_row.addStretch(1)
+        hdr_row.addWidget(self.clear_btn)
         hdr_row.addWidget(self.collapse_btn)
         root.addLayout(hdr_row)
 
@@ -278,6 +287,7 @@ class RightDrawer(QFrame):
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         inner = QWidget()
         self.cards_lay = QVBoxLayout(inner)
         self.cards_lay.setContentsMargins(0, 0, 4, 0)
@@ -306,6 +316,25 @@ class RightDrawer(QFrame):
         self.body.setVisible(visible)
         self.collapse_btn.setText("⌄" if visible else "›")
 
+    def _on_clear(self):
+        clear_episodes()
+        self.refresh()
+
+    @staticmethod
+    def _activity_badge(text):
+        low = text.lower()
+        if any(w in low for w in ("file", "folder", "renamed", "moved", "copied", "deleted", "wrote", "appended")):
+            return "FILE", NEXUS_THEME["accent_hover"], "rgba(136, 117, 199, 0.16)"
+        if any(w in low for w in ("spotify", "played")):
+            return "MUSIC", NEXUS_THEME["status"], "rgba(104, 185, 181, 0.15)"
+        if any(w in low for w in ("timer", "stopwatch", "reminder")):
+            return "ALERT", NEXUS_THEME["paused"], "rgba(229, 181, 103, 0.14)"
+        if any(w in low for w in ("opened app", "closed app", "open path")):
+            return "APP", "#93C5FD", "rgba(147, 197, 253, 0.14)"
+        if any(w in low for w in ("searched", "clipboard", "screenshot")):
+            return "TOOL", NEXUS_THEME["status"], "rgba(104, 185, 181, 0.14)"
+        return "SYSTEM", NEXUS_THEME["muted"], "rgba(113, 106, 136, 0.16)"
+
     def refresh(self):
         while self.cards_lay.count():
             item = self.cards_lay.takeAt(0)
@@ -315,29 +344,44 @@ class RightDrawer(QFrame):
         t = NEXUS_THEME
         mem = _load_memory()
         episodes = mem.get("episodes", [])
+        self.clear_btn.setVisible(bool(episodes))
 
         if episodes:
             for ep in reversed(episodes[-25:]):
+                ep_text = ep.get("text", "")
+                badge_txt, badge_fg, badge_bg = self._activity_badge(ep_text)
+
                 card = QFrame()
                 card.setStyleSheet(
-                    f"QFrame {{ background-color: {t['bg']}; border: 1px solid {t['border']}; border-radius: 8px; }}"
+                    f"QFrame {{ background-color: {t['bg']}; border: 1px solid {t['border']}; border-radius: 9px; }}"
                 )
-                row = QHBoxLayout(card)
-                row.setContentsMargins(10, 8, 10, 8)
-                row.setSpacing(8)
+                c_lay = QVBoxLayout(card)
+                c_lay.setContentsMargins(10, 8, 10, 8)
+                c_lay.setSpacing(5)
+
+                top_row = QHBoxLayout()
+                top_row.setContentsMargins(0, 0, 0, 0)
+                badge = QLabel(badge_txt)
+                badge.setStyleSheet(
+                    f"background-color: {badge_bg}; color: {badge_fg}; border: none; "
+                    f"border-radius: 6px; padding: 1px 6px; font-size: 9px; font-weight: 700; letter-spacing: 0.4px;"
+                )
 
                 ts = str(ep.get("timestamp", ""))
                 hhmm = ts[11:16] if len(ts) >= 16 else ts
                 ts_lbl = QLabel(hhmm or "--:--")
-                ts_lbl.setStyleSheet(f"color: {t['status']}; font-size: 11px; font-weight: 600; border: none;")
-                ts_lbl.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
+                ts_lbl.setStyleSheet(f"color: {t['muted']}; font-size: 10px; font-weight: 600; border: none;")
 
-                msg_lbl = QLabel(ep.get("text", ""))
+                top_row.addWidget(badge)
+                top_row.addStretch(1)
+                top_row.addWidget(ts_lbl)
+                c_lay.addLayout(top_row)
+
+                msg_lbl = QLabel(ep_text)
                 msg_lbl.setWordWrap(True)
-                msg_lbl.setStyleSheet(f"color: {t['text']}; font-size: 12px; border: none;")
+                msg_lbl.setStyleSheet("color: #DCE3EC; font-size: 12px; border: none;")
+                c_lay.addWidget(msg_lbl)
 
-                row.addWidget(ts_lbl, 0, Qt.AlignTop)
-                row.addWidget(msg_lbl, 1)
                 self.cards_lay.addWidget(card)
         else:
             empty_e = QLabel("No recent activity yet. Commands and actions run by Nexus will appear here.")
