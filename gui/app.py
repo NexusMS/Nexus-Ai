@@ -73,6 +73,12 @@ class _TopBar(QFrame):
         self.mini_btn.clicked.connect(parent_window.toggle_mini_mode)
         lay.addWidget(self.mini_btn, 0, Qt.AlignVCenter)
 
+        self.shutdown_btn = QPushButton("Shutdown")
+        self.shutdown_btn.setProperty("class", "DangerBtn")
+        self.shutdown_btn.setCursor(Qt.PointingHandCursor)
+        self.shutdown_btn.clicked.connect(parent_window.shutdown_nexus)
+        lay.addWidget(self.shutdown_btn, 0, Qt.AlignVCenter)
+
         min_btn = QPushButton("─")
         min_btn.setProperty("class", "WinBtn")
         min_btn.setFixedSize(34, 28)
@@ -242,6 +248,8 @@ class NexusWindow(QMainWindow):
             ("Play Spotify", lambda: self.run_user_command(spotify_cmd, switch_to_chat=True)),
             ("Clear Chat", self._clear_chat),
             ("Show Memories", lambda: self._select_tab(1)),
+            ("Discord", lambda: self.run_user_command("open discord", switch_to_chat=True)),
+            ("MJ", lambda: self.run_user_command("open mj", switch_to_chat=True)),
         ]
         for label, handler in quick_specs:
             btn = QPushButton(label)
@@ -398,6 +406,13 @@ class NexusWindow(QMainWindow):
             pill.setProperty("offline", True)
         pill.style().unpolish(pill)
         pill.style().polish(pill)
+
+    def shutdown_nexus(self):
+        """Cleanly saves session summary and exits the Nexus GUI."""
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     def closeEvent(self, event):
         from ai.llm import flush_session_summary

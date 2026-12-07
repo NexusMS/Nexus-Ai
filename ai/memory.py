@@ -1,9 +1,14 @@
+import contextlib
 import json
 import os
 import re
+import sqlite3
 from datetime import datetime
 
 from config import MEMORY_FILE
+
+_DEFAULT_MEMORY_FILE = MEMORY_FILE
+DB_FILE = os.path.join(os.path.dirname(MEMORY_FILE), "nexus.db")
 
 
 # Stopwords excluded from fast keyword indexing
@@ -94,25 +99,200 @@ def _rebuild_index():
             _keyword_index.setdefault(kw, set()).add(idx)
 
 
+def _get_db_path():
+    if MEMORY_FILE == _DEFAULT_MEMORY_FILE:
+        return DB_FILE
+    base, _ = os.path.splitext(MEMORY_FILE)
+    return base + ".db"
+
+
+def _connect_db():
+    db_path = _get_db_path()
+    parent = os.path.dirname(db_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    conn = sqlite3.connect(db_path, timeout=5)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS facts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            text TEXT NOT NULL,
+            keywords TEXT DEFAULT '[]',
+            category TEXT DEFAULT 'general',
+            importance INTEGER DEFAULT 3,
+            confidence TEXT DEFAULT 'confirmed',
+            slot_key TEXT,
+            recall_count INTEGER DEFAULT 0,
+            previous TEXT,
+            created_at TEXT,
+            updated_at TEXT,
+            last_recalled TEXT
+        );
+        CREATE TABLE IF NOT EXISTS episodes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            text TEXT NOT NULL,
+            kind TEXT DEFAULT 'action',
+            keywords TEXT DEFAULT '[]',
+            timestamp TEXT
+        );
+        CREATE TABLE IF NOT EXISTS tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            text TEXT NOT NULL,
+            done INTEGER DEFAULT 0,
+            created_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS notes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            text TEXT NOT NULL,
+            created_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS meta (
+            key TEXT PRIMARY KEY,
+            value TEXT
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(
+            text, category, keywords, content='facts', content_rowid='id', tokenize='porter unicode61'
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS episodes_fts USING fts5(
+            text, content='episodes', content_rowid='id', tokenize='porter unicode61'
+        );
+        """
+    )
+    return conn
+
+
+@contextlib.contextmanager
+def _db_conn():
+    """Opens, configures, commits/closes SQLite connections cleanly so Windows never holds file locks."""
+    conn = _connect_db()
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _migrate_json_into_db(conn):
+    row = conn.execute("SELECT value FROM meta WHERE key = 'migrated_json'").fetchone()
+    if row is not None or not os.path.isfile(MEMORY_FILE):
+        return
+
+    count = conn.execute("SELECT COUNT(*) FROM facts").fetchone()[0]
+    if count == 0:
+        try:
+            with open(MEMORY_FILE, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                for fact in loaded.get("facts", []):
+                    conn.execute(
+                        "INSERT INTO facts (text, keywords, category, importance, confidence, slot_key, recall_count, previous, created_at, updated_at, last_recalled) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            fact.get("text", ""),
+                            json.dumps(fact.get("keywords", [])),
+                            fact.get("category", "general"),
+                            int(fact.get("importance", 3)),
+                            fact.get("confidence", "confirmed"),
+                            fact.get("slot_key"),
+                            int(fact.get("recall_count", 0)),
+                            fact.get("previous"),
+                            fact.get("created_at", ""),
+                            fact.get("updated_at", ""),
+                            fact.get("last_recalled", ""),
+                        ),
+                    )
+                for ep in loaded.get("episodes", []):
+                    conn.execute(
+                        "INSERT INTO episodes (text, kind, keywords, timestamp) VALUES (?, ?, ?, ?)",
+                        (ep.get("text", ""), ep.get("kind", "action"), json.dumps(ep.get("keywords", [])), ep.get("timestamp", "")),
+                    )
+                for t in loaded.get("tasks", []):
+                    conn.execute(
+                        "INSERT INTO tasks (text, done, created_at) VALUES (?, ?, ?)",
+                        (t.get("text", ""), 1 if t.get("done") else 0, t.get("created_at", "")),
+                    )
+                for n in loaded.get("notes", []):
+                    conn.execute(
+                        "INSERT INTO notes (text, created_at) VALUES (?, ?)",
+                        (n.get("text", ""), n.get("created_at", "")),
+                    )
+                sess = loaded.get("session_summary", "")
+                if isinstance(sess, str) and sess:
+                    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('session_summary', ?)", (sess,))
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('migrated_json', '1')")
+    conn.execute("INSERT INTO facts_fts(facts_fts) VALUES('rebuild')")
+    conn.execute("INSERT INTO episodes_fts(episodes_fts) VALUES('rebuild')")
+    conn.commit()
+
+
 def _load_memory():
     global _memory_cache
     if _memory_cache is not None:
         return _memory_cache
 
     default_data = {"facts": [], "episodes": [], "tasks": [], "notes": [], "session_summary": ""}
-    if os.path.isfile(MEMORY_FILE):
-        try:
-            with open(MEMORY_FILE, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-            if isinstance(loaded, dict):
-                default_data["facts"] = loaded.get("facts", []) if isinstance(loaded.get("facts"), list) else []
-                default_data["episodes"] = loaded.get("episodes", []) if isinstance(loaded.get("episodes"), list) else []
-                default_data["tasks"] = loaded.get("tasks", []) if isinstance(loaded.get("tasks"), list) else []
-                default_data["notes"] = loaded.get("notes", []) if isinstance(loaded.get("notes"), list) else []
-                if isinstance(loaded.get("session_summary"), str):
-                    default_data["session_summary"] = loaded["session_summary"]
-        except (json.JSONDecodeError, OSError):
-            pass
+    try:
+        with _db_conn() as conn:
+            _migrate_json_into_db(conn)
+            for row in conn.execute("SELECT * FROM facts ORDER BY id ASC"):
+                try:
+                    kws = json.loads(row["keywords"] or "[]")
+                except json.JSONDecodeError:
+                    kws = []
+                item = {
+                    "id": row["id"],
+                    "text": row["text"],
+                    "keywords": kws,
+                    "category": row["category"] or "general",
+                    "importance": row["importance"] or 3,
+                    "confidence": row["confidence"] or "confirmed",
+                    "slot_key": row["slot_key"],
+                    "recall_count": row["recall_count"] or 0,
+                    "created_at": row["created_at"] or "",
+                    "updated_at": row["updated_at"] or "",
+                }
+                if row["previous"]:
+                    item["previous"] = row["previous"]
+                if row["last_recalled"]:
+                    item["last_recalled"] = row["last_recalled"]
+                default_data["facts"].append(item)
+
+            for row in conn.execute("SELECT * FROM episodes ORDER BY id ASC"):
+                try:
+                    kws = json.loads(row["keywords"] or "[]")
+                except json.JSONDecodeError:
+                    kws = []
+                default_data["episodes"].append({
+                    "id": row["id"],
+                    "text": row["text"],
+                    "kind": row["kind"] or "action",
+                    "keywords": kws,
+                    "timestamp": row["timestamp"] or "",
+                })
+
+            for row in conn.execute("SELECT * FROM tasks ORDER BY id ASC"):
+                default_data["tasks"].append({
+                    "text": row["text"],
+                    "done": bool(row["done"]),
+                    "created_at": row["created_at"] or "",
+                })
+
+            for row in conn.execute("SELECT * FROM notes ORDER BY id ASC"):
+                default_data["notes"].append({
+                    "text": row["text"],
+                    "created_at": row["created_at"] or "",
+                })
+
+            sess_row = conn.execute("SELECT value FROM meta WHERE key = 'session_summary'").fetchone()
+            if sess_row and isinstance(sess_row["value"], str):
+                default_data["session_summary"] = sess_row["value"]
+    except sqlite3.Error:
+        pass
 
     _memory_cache = default_data
     _rebuild_index()
@@ -122,11 +302,83 @@ def _load_memory():
 def _save_memory():
     if _memory_cache is None:
         return
-    parent = os.path.dirname(MEMORY_FILE)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    with open(MEMORY_FILE, "w", encoding="utf-8") as f:
-        json.dump(_memory_cache, f, indent=2, ensure_ascii=False)
+    try:
+        with _db_conn() as conn:
+            conn.execute("DELETE FROM facts")
+            for fact in _memory_cache.get("facts", []):
+                cur = conn.execute(
+                    "INSERT INTO facts (text, keywords, category, importance, confidence, slot_key, recall_count, previous, created_at, updated_at, last_recalled) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        fact.get("text", ""),
+                        json.dumps(fact.get("keywords", []), ensure_ascii=False),
+                        fact.get("category", "general"),
+                        int(fact.get("importance", 3)),
+                        fact.get("confidence", "confirmed"),
+                        fact.get("slot_key"),
+                        int(fact.get("recall_count", 0)),
+                        fact.get("previous"),
+                        fact.get("created_at", ""),
+                        fact.get("updated_at", ""),
+                        fact.get("last_recalled", ""),
+                    ),
+                )
+                fact["id"] = cur.lastrowid
+
+            conn.execute("DELETE FROM episodes")
+            for ep in _memory_cache.get("episodes", []):
+                cur = conn.execute(
+                    "INSERT INTO episodes (text, kind, keywords, timestamp) VALUES (?, ?, ?, ?)",
+                    (
+                        ep.get("text", ""),
+                        ep.get("kind", "action"),
+                        json.dumps(ep.get("keywords", []), ensure_ascii=False),
+                        ep.get("timestamp", ""),
+                    ),
+                )
+                ep["id"] = cur.lastrowid
+
+            conn.execute("DELETE FROM tasks")
+            for t in _memory_cache.get("tasks", []):
+                conn.execute(
+                    "INSERT INTO tasks (text, done, created_at) VALUES (?, ?, ?)",
+                    (t.get("text", ""), 1 if t.get("done") else 0, t.get("created_at", "")),
+                )
+
+            conn.execute("DELETE FROM notes")
+            for n in _memory_cache.get("notes", []):
+                conn.execute(
+                    "INSERT INTO notes (text, created_at) VALUES (?, ?)",
+                    (n.get("text", ""), n.get("created_at", "")),
+                )
+
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('session_summary', ?)",
+                (_memory_cache.get("session_summary", ""),),
+            )
+            conn.execute("INSERT INTO facts_fts(facts_fts) VALUES('rebuild')")
+            conn.execute("INSERT INTO episodes_fts(episodes_fts) VALUES('rebuild')")
+            conn.commit()
+    except sqlite3.Error:
+        pass
+
+
+def _fts_search_ids(table_fts, query, limit=10):
+    """Runs safe FTS5 BM25 search and returns {rowid: positive_score}."""
+    terms = sorted({re.sub(r"[^a-z0-9]", "", t) for t in _tokenize(query)})
+    terms = [t for t in terms if len(t) > 1]
+    if not terms:
+        return {}
+    fts_expr = " OR ".join(f'"{t}"' for t in terms)
+    scores = {}
+    try:
+        with _db_conn() as conn:
+            sql = f"SELECT rowid, bm25({table_fts}) AS rank FROM {table_fts} WHERE {table_fts} MATCH ? ORDER BY rank LIMIT ?"
+            for row in conn.execute(sql, (fts_expr, limit)):
+                scores[row["rowid"]] = max(0.5, abs(float(row["rank"]))) + 2.0
+    except sqlite3.Error:
+        pass
+    return scores
 
 
 def get_saved_session_summary():
@@ -478,7 +730,15 @@ def get_relevant_memory_context(query, max_facts=5, max_episodes=6):
         scores = {}
         for token in q_tokens:
             for idx in _keyword_index.get(token, ()):
-                scores[idx] = scores.get(idx, 0) + 2.0
+                scores[idx] = scores.get(idx, 0) + 1.5
+
+        fts_fact_scores = _fts_search_ids("facts_fts", query, limit=max_facts * 2)
+        if fts_fact_scores:
+            id_to_idx = {f.get("id"): idx for idx, f in enumerate(facts) if f.get("id") is not None}
+            for row_id, bm_score in fts_fact_scores.items():
+                idx = id_to_idx.get(row_id)
+                if idx is not None:
+                    scores[idx] = scores.get(idx, 0) + bm_score
 
         if wants_hardware:
             for idx, f in enumerate(facts):
@@ -515,12 +775,11 @@ def get_relevant_memory_context(query, max_facts=5, max_episodes=6):
     selected_episodes = []
     if episodes:
         recent_eps = episodes[-max_episodes:]
-        seen_eps = {id(ep) for ep in recent_eps}
+        fts_ep_ids = set(_fts_search_ids("episodes_fts", query, limit=4).keys())
         matched_eps = []
-        if q_tokens:
-            for ep in episodes[:-max_episodes]:
-                if q_tokens & set(ep.get("keywords", [])):
-                    matched_eps.append(ep)
+        for ep in episodes[:-max_episodes]:
+            if (ep.get("id") in fts_ep_ids) or (q_tokens and (q_tokens & set(ep.get("keywords", [])))):
+                matched_eps.append(ep)
         combined = matched_eps[-3:] + [ep for ep in recent_eps if id(ep) not in {id(m) for m in matched_eps[-3:]}]
         selected_episodes = combined[-max_episodes:]
 

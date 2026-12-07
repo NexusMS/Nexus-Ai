@@ -26,6 +26,9 @@ SPOTIFY_PLAYLISTS = {
     "hs":    "https://open.spotify.com/playlist/5O4DJvb0OuokGwUHkRsr2t?si=Hw05E7B7To-Vf3doXslBig"
 }
 
+# Custom website link for Quick Actions -> "MJ" (paste your full URL inside the quotes)
+MJ_WEBSITE_URL = ""
+
 # Nexus UI Theme Palette
 NEXUS_THEME = {
     "bg": "#090A0F",           # Void - Main background

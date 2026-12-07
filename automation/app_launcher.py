@@ -10,6 +10,8 @@ import shutil
 import winreg
 import psutil
 
+from config import MJ_WEBSITE_URL
+
 
 # Favourite websites
 websites = {
@@ -20,7 +22,8 @@ websites = {
     "google": "https://www.google.com",
     "github": "https://github.com",
     "instagram": "https://www.instagram.com",
-    "gmail": "https://mail.google.com"
+    "gmail": "https://mail.google.com",
+    "mj": MJ_WEBSITE_URL
 }
 
 
@@ -127,9 +130,14 @@ def open_website(name, background=False):
         print("Nexus: I don't know that website yet.")
         return
 
+    url = (websites[name] or "").strip()
+    if not url:
+        print(f"Nexus: Set your {name.upper()} website link inside config.py ({name.upper()}_WEBSITE_URL = 'https://...') first!")
+        return
+
     try:
         prev_hwnd, before_hwnds = snapshot_window_state() if background else (0, set())
-        webbrowser.open(websites[name])
+        webbrowser.open(url)
         if background:
             minimize_opened_window(prev_hwnd, before_hwnds)
             print(f"Nexus: Opening {name.capitalize()} in background.")
