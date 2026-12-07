@@ -834,7 +834,7 @@ def _execute_intent_result(result, command):
 
     elif intent == "general_question":
 
-        # Auto-save durable personal facts and user corrections/style preferences
+        # Auto-save durable personal facts and user corrections/style preferences silently
         maybe_auto_remember(target)
         from ai.learner import maybe_learn_correction
         maybe_learn_correction(target)
@@ -842,6 +842,9 @@ def _execute_intent_result(result, command):
         # Stream the AI's answer live as tokens arrive, using short-term + long-term memory
         print("\nNexus: ", end="", flush=True)
         ask_ai(target, stream=True, use_history=True)
+        # Distill natural personal facts quietly in the background (0ms chat delay)
+        from ai.memory import extract_and_save_fact_async
+        extract_and_save_fact_async(target)
 
     else:
 

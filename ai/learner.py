@@ -158,7 +158,7 @@ def maybe_learn_correction(user_input):
             return True
 
     if any(pat.search(cleaned) for pat in _CORRECTION_PATTERNS):
-        return record_correction(cleaned, quiet=False)
+        return record_correction(cleaned, quiet=True)
     return False
 
 

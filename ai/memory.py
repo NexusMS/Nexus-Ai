@@ -1,11 +1,17 @@
 import contextlib
 import json
+import math
 import os
 import re
 import sqlite3
+import threading
+import urllib.request
 from datetime import datetime
 
-from config import MEMORY_FILE
+from config import MEMORY_FILE, OLLAMA_URL
+
+EMBED_MODEL = "nomic-embed-text"
+_embed_model_available = None
 
 _DEFAULT_MEMORY_FILE = MEMORY_FILE
 DB_FILE = os.path.join(os.path.dirname(MEMORY_FILE), "nexus.db")
@@ -50,6 +56,7 @@ _CATEGORY_PATTERNS = (
 
 _memory_cache = None
 _keyword_index = {}  # word -> set of fact indices in _memory_cache["facts"]
+_mem_lock = threading.RLock()
 
 
 _SYNONYMS = {
@@ -160,6 +167,9 @@ def _connect_db():
         );
         """
     )
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(facts)").fetchall()}
+    if "embedding" not in cols:
+        conn.execute("ALTER TABLE facts ADD COLUMN embedding TEXT")
     return conn
 
 
@@ -232,135 +242,146 @@ def _migrate_json_into_db(conn):
 
 def _load_memory():
     global _memory_cache
-    if _memory_cache is not None:
+    with _mem_lock:
+        if _memory_cache is not None:
+            return _memory_cache
+
+        default_data = {"facts": [], "episodes": [], "tasks": [], "notes": [], "session_summary": ""}
+        try:
+            with _db_conn() as conn:
+                _migrate_json_into_db(conn)
+                for row in conn.execute("SELECT * FROM facts ORDER BY id ASC"):
+                    try:
+                        kws = json.loads(row["keywords"] or "[]")
+                    except json.JSONDecodeError:
+                        kws = []
+                    item = {
+                        "id": row["id"],
+                        "text": row["text"],
+                        "keywords": kws,
+                        "category": row["category"] or "general",
+                        "importance": row["importance"] or 3,
+                        "confidence": row["confidence"] or "confirmed",
+                        "slot_key": row["slot_key"],
+                        "recall_count": row["recall_count"] or 0,
+                        "created_at": row["created_at"] or "",
+                        "updated_at": row["updated_at"] or "",
+                    }
+                    if row["previous"]:
+                        item["previous"] = row["previous"]
+                    if row["last_recalled"]:
+                        item["last_recalled"] = row["last_recalled"]
+                    if "embedding" in row.keys() and row["embedding"]:
+                        try:
+                            emb = json.loads(row["embedding"])
+                            if isinstance(emb, list) and emb:
+                                item["embedding"] = emb
+                        except json.JSONDecodeError:
+                            pass
+                    default_data["facts"].append(item)
+
+                for row in conn.execute("SELECT * FROM episodes ORDER BY id ASC"):
+                    try:
+                        kws = json.loads(row["keywords"] or "[]")
+                    except json.JSONDecodeError:
+                        kws = []
+                    default_data["episodes"].append({
+                        "id": row["id"],
+                        "text": row["text"],
+                        "kind": row["kind"] or "action",
+                        "keywords": kws,
+                        "timestamp": row["timestamp"] or "",
+                    })
+
+                for row in conn.execute("SELECT * FROM tasks ORDER BY id ASC"):
+                    default_data["tasks"].append({
+                        "text": row["text"],
+                        "done": bool(row["done"]),
+                        "created_at": row["created_at"] or "",
+                    })
+
+                for row in conn.execute("SELECT * FROM notes ORDER BY id ASC"):
+                    default_data["notes"].append({
+                        "text": row["text"],
+                        "created_at": row["created_at"] or "",
+                    })
+
+                sess_row = conn.execute("SELECT value FROM meta WHERE key = 'session_summary'").fetchone()
+                if sess_row and isinstance(sess_row["value"], str):
+                    default_data["session_summary"] = sess_row["value"]
+        except sqlite3.Error:
+            pass
+
+        _memory_cache = default_data
+        _rebuild_index()
         return _memory_cache
-
-    default_data = {"facts": [], "episodes": [], "tasks": [], "notes": [], "session_summary": ""}
-    try:
-        with _db_conn() as conn:
-            _migrate_json_into_db(conn)
-            for row in conn.execute("SELECT * FROM facts ORDER BY id ASC"):
-                try:
-                    kws = json.loads(row["keywords"] or "[]")
-                except json.JSONDecodeError:
-                    kws = []
-                item = {
-                    "id": row["id"],
-                    "text": row["text"],
-                    "keywords": kws,
-                    "category": row["category"] or "general",
-                    "importance": row["importance"] or 3,
-                    "confidence": row["confidence"] or "confirmed",
-                    "slot_key": row["slot_key"],
-                    "recall_count": row["recall_count"] or 0,
-                    "created_at": row["created_at"] or "",
-                    "updated_at": row["updated_at"] or "",
-                }
-                if row["previous"]:
-                    item["previous"] = row["previous"]
-                if row["last_recalled"]:
-                    item["last_recalled"] = row["last_recalled"]
-                default_data["facts"].append(item)
-
-            for row in conn.execute("SELECT * FROM episodes ORDER BY id ASC"):
-                try:
-                    kws = json.loads(row["keywords"] or "[]")
-                except json.JSONDecodeError:
-                    kws = []
-                default_data["episodes"].append({
-                    "id": row["id"],
-                    "text": row["text"],
-                    "kind": row["kind"] or "action",
-                    "keywords": kws,
-                    "timestamp": row["timestamp"] or "",
-                })
-
-            for row in conn.execute("SELECT * FROM tasks ORDER BY id ASC"):
-                default_data["tasks"].append({
-                    "text": row["text"],
-                    "done": bool(row["done"]),
-                    "created_at": row["created_at"] or "",
-                })
-
-            for row in conn.execute("SELECT * FROM notes ORDER BY id ASC"):
-                default_data["notes"].append({
-                    "text": row["text"],
-                    "created_at": row["created_at"] or "",
-                })
-
-            sess_row = conn.execute("SELECT value FROM meta WHERE key = 'session_summary'").fetchone()
-            if sess_row and isinstance(sess_row["value"], str):
-                default_data["session_summary"] = sess_row["value"]
-    except sqlite3.Error:
-        pass
-
-    _memory_cache = default_data
-    _rebuild_index()
-    return _memory_cache
 
 
 def _save_memory():
-    if _memory_cache is None:
-        return
-    try:
-        with _db_conn() as conn:
-            conn.execute("DELETE FROM facts")
-            for fact in _memory_cache.get("facts", []):
-                cur = conn.execute(
-                    "INSERT INTO facts (text, keywords, category, importance, confidence, slot_key, recall_count, previous, created_at, updated_at, last_recalled) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        fact.get("text", ""),
-                        json.dumps(fact.get("keywords", []), ensure_ascii=False),
-                        fact.get("category", "general"),
-                        int(fact.get("importance", 3)),
-                        fact.get("confidence", "confirmed"),
-                        fact.get("slot_key"),
-                        int(fact.get("recall_count", 0)),
-                        fact.get("previous"),
-                        fact.get("created_at", ""),
-                        fact.get("updated_at", ""),
-                        fact.get("last_recalled", ""),
-                    ),
-                )
-                fact["id"] = cur.lastrowid
+    with _mem_lock:
+        if _memory_cache is None:
+            return
+        try:
+            with _db_conn() as conn:
+                conn.execute("DELETE FROM facts")
+                for fact in _memory_cache.get("facts", []):
+                    emb_json = json.dumps(fact["embedding"]) if isinstance(fact.get("embedding"), list) else None
+                    cur = conn.execute(
+                        "INSERT INTO facts (text, keywords, category, importance, confidence, slot_key, recall_count, previous, created_at, updated_at, last_recalled, embedding) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            fact.get("text", ""),
+                            json.dumps(fact.get("keywords", []), ensure_ascii=False),
+                            fact.get("category", "general"),
+                            int(fact.get("importance", 3)),
+                            fact.get("confidence", "confirmed"),
+                            fact.get("slot_key"),
+                            int(fact.get("recall_count", 0)),
+                            fact.get("previous"),
+                            fact.get("created_at", ""),
+                            fact.get("updated_at", ""),
+                            fact.get("last_recalled", ""),
+                            emb_json,
+                        ),
+                    )
+                    fact["id"] = cur.lastrowid
 
-            conn.execute("DELETE FROM episodes")
-            for ep in _memory_cache.get("episodes", []):
-                cur = conn.execute(
-                    "INSERT INTO episodes (text, kind, keywords, timestamp) VALUES (?, ?, ?, ?)",
-                    (
-                        ep.get("text", ""),
-                        ep.get("kind", "action"),
-                        json.dumps(ep.get("keywords", []), ensure_ascii=False),
-                        ep.get("timestamp", ""),
-                    ),
-                )
-                ep["id"] = cur.lastrowid
+                conn.execute("DELETE FROM episodes")
+                for ep in _memory_cache.get("episodes", []):
+                    cur = conn.execute(
+                        "INSERT INTO episodes (text, kind, keywords, timestamp) VALUES (?, ?, ?, ?)",
+                        (
+                            ep.get("text", ""),
+                            ep.get("kind", "action"),
+                            json.dumps(ep.get("keywords", []), ensure_ascii=False),
+                            ep.get("timestamp", ""),
+                        ),
+                    )
+                    ep["id"] = cur.lastrowid
 
-            conn.execute("DELETE FROM tasks")
-            for t in _memory_cache.get("tasks", []):
+                conn.execute("DELETE FROM tasks")
+                for t in _memory_cache.get("tasks", []):
+                    conn.execute(
+                        "INSERT INTO tasks (text, done, created_at) VALUES (?, ?, ?)",
+                        (t.get("text", ""), 1 if t.get("done") else 0, t.get("created_at", "")),
+                    )
+
+                conn.execute("DELETE FROM notes")
+                for n in _memory_cache.get("notes", []):
+                    conn.execute(
+                        "INSERT INTO notes (text, created_at) VALUES (?, ?)",
+                        (n.get("text", ""), n.get("created_at", "")),
+                    )
+
                 conn.execute(
-                    "INSERT INTO tasks (text, done, created_at) VALUES (?, ?, ?)",
-                    (t.get("text", ""), 1 if t.get("done") else 0, t.get("created_at", "")),
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES ('session_summary', ?)",
+                    (_memory_cache.get("session_summary", ""),),
                 )
-
-            conn.execute("DELETE FROM notes")
-            for n in _memory_cache.get("notes", []):
-                conn.execute(
-                    "INSERT INTO notes (text, created_at) VALUES (?, ?)",
-                    (n.get("text", ""), n.get("created_at", "")),
-                )
-
-            conn.execute(
-                "INSERT OR REPLACE INTO meta (key, value) VALUES ('session_summary', ?)",
-                (_memory_cache.get("session_summary", ""),),
-            )
-            conn.execute("INSERT INTO facts_fts(facts_fts) VALUES('rebuild')")
-            conn.execute("INSERT INTO episodes_fts(episodes_fts) VALUES('rebuild')")
-            conn.commit()
-    except sqlite3.Error:
-        pass
+                conn.execute("INSERT INTO facts_fts(facts_fts) VALUES('rebuild')")
+                conn.execute("INSERT INTO episodes_fts(episodes_fts) VALUES('rebuild')")
+                conn.commit()
+        except sqlite3.Error:
+            pass
 
 
 def _fts_search_ids(table_fts, query, limit=10):
@@ -393,11 +414,48 @@ def save_session_summary(summary_text):
     _save_memory()
 
 
+def _try_embed_fact(text):
+    """Generates a semantic vector using Ollama nomic-embed-text; returns None cleanly if unavailable."""
+    global _embed_model_available
+    if _embed_model_available is False or not text:
+        return None
+    embed_url = OLLAMA_URL.rsplit("/api/", 1)[0] + "/api/embeddings"
+    payload = json.dumps({"model": EMBED_MODEL, "prompt": text[:1000]}).encode("utf-8")
+    req = urllib.request.Request(
+        embed_url,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+            vec = body.get("embedding")
+            if isinstance(vec, list) and vec:
+                _embed_model_available = True
+                return vec
+    except Exception:
+        _embed_model_available = False
+    return None
+
+
+def _cosine_similarity(a, b):
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    if na == 0.0 or nb == 0.0:
+        return 0.0
+    return dot / (na * nb)
+
+
 def reset_memory_cache():
     """Clears the RAM cache (used when switching MEMORY_FILE in tests)."""
-    global _memory_cache, _keyword_index
+    global _memory_cache, _keyword_index, _embed_model_available
     _memory_cache = None
     _keyword_index = {}
+    _embed_model_available = None
 
 
 def _classify_fact(text):
@@ -506,6 +564,7 @@ def remember_fact(text, quiet=False, category=None, importance=None, slot_key=No
         "confidence": confidence,
         "slot_key": s_key,
         "recall_count": 0,
+        "embedding": _try_embed_fact(fact_text),
         "created_at": now_str,
         "updated_at": now_str,
     })
@@ -615,14 +674,137 @@ def ensure_hardware_memory():
         return False
 
 
+_VALID_FACT_CATEGORIES = {"preference", "project", "hardware", "profile", "general"}
+_SKIP_DISTILL_COMMAND_START = re.compile(
+    r"^(?:open|launch|start|run|close|quit|delete|create|make|move|copy|rename|read|write|append|play|search|set|mute|unmute|lock|sleep|restart|shutdown)\b",
+    re.IGNORECASE,
+)
+
+
 def maybe_auto_remember(user_input):
-    """Passively saves important personal facts mentioned in chat while ignoring temporary questions."""
+    """Passively saves important personal facts silently without cluttering chat."""
     if is_important_fact(user_input):
-        saved = remember_fact(user_input, quiet=True, confidence="inferred")
-        if saved:
-            print(f"[Memory saved: {user_input.strip()}]")
-        return saved
+        with _mem_lock:
+            return remember_fact(user_input, quiet=True, confidence="inferred")
     return False
+
+
+def _extract_json_dict(raw):
+    if not isinstance(raw, str):
+        return None
+    start = raw.find("{")
+    if start == -1:
+        return None
+    try:
+        obj, _ = json.JSONDecoder().raw_decode(raw[start:])
+        return obj if isinstance(obj, dict) else None
+    except (json.JSONDecodeError, ValueError):
+        return None
+
+
+def _should_skip_distill(text):
+    cleaned = (text or "").strip()
+    if not cleaned or "?" in cleaned or len(cleaned.split()) <= 3:
+        return True
+    if _TEMP_QUESTION_START.match(cleaned) or _TEMP_MOOD_PATTERN.search(cleaned):
+        return True
+    if _SKIP_DISTILL_COMMAND_START.match(cleaned):
+        return True
+    return False
+
+
+def distill_fact_with_ai(user_input):
+    """Uses the local LLM to extract a clean third-person fact from natural chat (returns True if saved)."""
+    cleaned = (user_input or "").strip()
+    if _should_skip_distill(cleaned):
+        return False
+
+    prompt = f"""You are Nexus's long-term memory extractor for MS.
+Analyze MS's message and decide if it contains durable personal information worth remembering long-term.
+
+SAVE ONLY:
+- Personal profile/identity (name, college, job, birthday, city, people MS knows)
+- Durable preferences & habits (tools, languages, playlists, likes/dislikes, reply style)
+- Ongoing projects, goals, deadlines, or hardware/setup details
+
+DO NOT SAVE:
+- Questions ("what is python?", "how is my ram?")
+- PC/app/file commands ("open brave", "create waste.txt", "play beats")
+- Greetings, reactions, or temporary moods ("hey", "lol", "im bored right now")
+
+HOW TO FORMAT THE FACT:
+- Rewrite into ONE clear, accurate, neutral third-person fact starting with "MS" or "MS's".
+- Never write it as an imperative command (so later retrieval treats it purely as information, not an action).
+- Pick category from: preference, project, hardware, profile, general.
+- Pick importance from 1 to 5 (5 = critical goal/project/deadline, 4 = strong preference/tool, 3 = general).
+- Set slot_key if it replaces a changeable value (e.g. "tool:editor", "favorite:playlist", "pref:theme"), otherwise null.
+
+EXAMPLES:
+- "hey bro wsp" -> {{"save": false}}
+- "what is python?" -> {{"save": false}}
+- "open discord and play beats" -> {{"save": false}}
+- "wow i didn't saw my ram is already 5.7 used" -> {{"save": false}}
+- "Sam is my friend helping me with the backend" -> {{"save": true, "fact": "MS's friend Sam is helping with the backend", "category": "project", "importance": 4, "slot_key": null}}
+- "actually i switched from vs code to cursor today" -> {{"save": true, "fact": "MS uses Cursor as their code editor", "category": "preference", "importance": 4, "slot_key": "tool:editor"}}
+- "playing wuthering waves rn" -> {{"save": true, "fact": "MS plays Wuthering Waves", "category": "preference", "importance": 3, "slot_key": null}}
+
+Return ONLY valid JSON:
+Message: "{cleaned}"
+"""
+    try:
+        from ai.llm import ask_ai
+        raw = ask_ai(prompt, stream=False, use_system_prompt=False, use_history=False)
+    except Exception:
+        return False
+
+    if not isinstance(raw, str) or raw.startswith("Nexus AI:"):
+        return False
+
+    data = _extract_json_dict(raw)
+    if not data or data.get("save") is not True:
+        return False
+
+    fact = str(data.get("fact", "")).strip().rstrip(".")
+    if not fact or len(fact) > 180:
+        return False
+
+    # Ensure it reads strictly as third-person information about MS
+    if not re.match(r"^MS(?:'s)?\b", fact):
+        fact = f"MS: {fact}"
+
+    cat = str(data.get("category", "general")).lower().strip()
+    if cat not in _VALID_FACT_CATEGORIES:
+        cat = "general"
+
+    try:
+        imp = max(1, min(5, int(data.get("importance", 3))))
+    except (TypeError, ValueError):
+        imp = 3
+
+    slot_key = data.get("slot_key")
+    if not isinstance(slot_key, str) or not slot_key.strip():
+        slot_key = None
+    else:
+        slot_key = slot_key.strip().lower()[:60]
+
+    with _mem_lock:
+        return remember_fact(
+            fact,
+            quiet=True,
+            category=cat,
+            importance=imp,
+            slot_key=slot_key,
+            confidence="inferred",
+        )
+
+
+def extract_and_save_fact_async(user_input):
+    """Runs AI fact distillation quietly on a background thread with 0ms delay to chat."""
+    if _should_skip_distill(user_input):
+        return None
+    t = threading.Thread(target=distill_fact_with_ai, args=(user_input,), daemon=True)
+    t.start()
+    return t
 
 
 def forget_fact(target):
@@ -739,6 +921,16 @@ def get_relevant_memory_context(query, max_facts=5, max_episodes=6):
                 idx = id_to_idx.get(row_id)
                 if idx is not None:
                     scores[idx] = scores.get(idx, 0) + bm_score
+
+        if any(f.get("embedding") for f in facts):
+            q_vec = _try_embed_fact(query)
+            if q_vec:
+                for idx, f in enumerate(facts):
+                    f_vec = f.get("embedding")
+                    if f_vec:
+                        cos = _cosine_similarity(q_vec, f_vec)
+                        if cos >= 0.42:
+                            scores[idx] = scores.get(idx, 0) + (cos - 0.35) * 6.0
 
         if wants_hardware:
             for idx, f in enumerate(facts):
