@@ -889,6 +889,58 @@ def detect_smart_file_rw_intent(user_input):
     return None
 
 
+def _parse_duration_seconds(amount_str, unit_str):
+    val = float(amount_str)
+    u = unit_str.lower()
+    if u.startswith("h"):
+        return max(1, int(round(val * 3600)))
+    if u.startswith("m"):
+        return max(1, int(round(val * 60)))
+    return max(1, int(round(val)))
+
+
+def detect_reminder_intent(user_input):
+    """Detects natural reminder commands like 'remind me in 30 mins to ...'."""
+    cleaned = user_input.strip().rstrip("?!.")
+    text = cleaned.lower()
+
+    if text in ("reminders", "my reminders", "show reminders", "show my reminders"):
+        return {"intent": "reminder", "action": "show", "target": ""}
+
+    if text in ("clear reminders", "delete all reminders"):
+        return {"intent": "reminder", "action": "delete", "target": "all"}
+
+    del_m = re.match(r"^(?:please\s+)?(?:delete|remove|cancel)\s+reminder\s+(.+)$", cleaned, re.IGNORECASE)
+    if del_m:
+        return {"intent": "reminder", "action": "delete", "target": del_m.group(1).strip()}
+
+    # "remind me in 30 mins to ..." / "set a reminder for 10 seconds to ..."
+    m1 = re.match(
+        r"^(?:(?:please|can you)\s+)?(?:remind\s+me|set\s+(?:a\s+)?reminder)\s+(?:in|for|after)\s+(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\s+(?:to|that|about)?\s*(.+)$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m1:
+        secs = _parse_duration_seconds(m1.group(1), m1.group(2))
+        msg = m1.group(3).strip()
+        if msg:
+            return {"intent": "reminder", "action": "add", "target": msg, "seconds": secs}
+
+    # "remind me to drink water in 20 mins"
+    m2 = re.match(
+        r"^(?:(?:please|can you)\s+)?remind\s+me\s+(?:to\s+)?(.+?)\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m2:
+        msg = m2.group(1).strip()
+        secs = _parse_duration_seconds(m2.group(2), m2.group(3))
+        if msg:
+            return {"intent": "reminder", "action": "add", "target": msg, "seconds": secs}
+
+    return None
+
+
 def recognize_intent(user_input):
 
     if not isinstance(user_input, str) or not user_input.strip():
@@ -899,6 +951,11 @@ def recognize_intent(user_input):
     memory_result = detect_memory_intent(user_input)
     if memory_result:
         return memory_result
+
+    # Check reminder commands ("remind me in 30 mins to ...")
+    reminder_result = detect_reminder_intent(user_input)
+    if reminder_result:
+        return reminder_result
 
     # Check AI file summarize/explain requests (e.g. "summarize config.py", "explain ai/llm.py")
     file_ai_result = detect_file_ai_intent(user_input)

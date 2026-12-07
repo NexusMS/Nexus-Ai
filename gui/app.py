@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from ai.llm import clear_chat_history
+from ai.memory import get_due_reminders, record_episode
 from config import ASSISTANT_NAME, MODEL, NEXUS_THEME, OLLAMA_URL, SPOTIFY_PLAYLISTS, VERSION
 from core.ui_bridge import run_command_async, set_confirm_handler, set_utility_handler
 from gui.theme import build_stylesheet, make_nexus_icon, make_nexus_pixmap
@@ -25,6 +26,7 @@ from gui.views import ChatView, ControlsView, MemoryView, TasksNotesView
 from gui.widgets import (
     ConfirmDialog,
     FloatingUtilityPopup,
+    ReminderToast,
     RightDrawer,
     SystemVitalsCard,
     TimerStopwatchWidget,
@@ -149,6 +151,7 @@ class NexusWindow(QMainWindow):
         self._busy = False
         self._active_utility = None
         self._floating_utility = None
+        self._toasts = []
         set_confirm_handler(self._gui_confirm_handler)
         set_utility_handler(lambda kind, val: self._signals.utility_requested.emit(kind, val))
 
@@ -208,6 +211,10 @@ class NexusWindow(QMainWindow):
         self._ollama_timer = QTimer(self)
         self._ollama_timer.timeout.connect(self._check_ollama_async)
         self._ollama_timer.start(15000)
+
+        self._reminder_timer = QTimer(self)
+        self._reminder_timer.timeout.connect(self._check_due_reminders)
+        self._reminder_timer.start(4000)
 
     def _build_left_sidebar(self):
         bar = QFrame()
@@ -472,10 +479,25 @@ class NexusWindow(QMainWindow):
                 self._dock_utility_back()
         super().changeEvent(event)
 
+    def _check_due_reminders(self):
+        due_list = get_due_reminders()
+        if not due_list:
+            return
+        for msg in due_list:
+            toast = ReminderToast(msg)
+            toast.closed.connect(lambda t: self._toasts.remove(t) if t in self._toasts else None)
+            self._toasts.append(toast)
+            toast.show()
+            self.chat_view.add_nexus_banner(f"🔔 Reminder: {msg}")
+            record_episode(f"Reminder: {msg}")
+        self.right_drawer.refresh()
+
     def closeEvent(self, event):
         from ai.llm import flush_session_summary
         flush_session_summary()
         self._close_utility_widget()
+        for t in list(self._toasts):
+            t.close()
         set_confirm_handler(None)
         set_utility_handler(None)
         super().closeEvent(event)

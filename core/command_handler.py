@@ -825,6 +825,19 @@ def _execute_intent_result(result, command):
         else:
             print("Nexus: Unsupported memory action.")
 
+    elif intent == "reminder":
+
+        from ai.memory import add_reminder, delete_reminder, show_reminders
+        action = result.get("action")
+        if action == "add":
+            add_reminder(target, seconds_from_now=result.get("seconds", 60))
+        elif action == "show":
+            show_reminders()
+        elif action == "delete":
+            delete_reminder(target)
+        else:
+            print("Nexus: Unsupported reminder action.")
+
     elif intent == "file_ai":
 
         if isinstance(target, str) and target.strip():

@@ -156,6 +156,13 @@ def _connect_db():
             text TEXT NOT NULL,
             created_at TEXT
         );
+        CREATE TABLE IF NOT EXISTS reminders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            text TEXT NOT NULL,
+            due_at TEXT NOT NULL,
+            fired INTEGER DEFAULT 0,
+            created_at TEXT
+        );
         CREATE TABLE IF NOT EXISTS meta (
             key TEXT PRIMARY KEY,
             value TEXT
@@ -249,7 +256,7 @@ def _load_memory():
         if _memory_cache is not None:
             return _memory_cache
 
-        default_data = {"facts": [], "episodes": [], "tasks": [], "notes": [], "session_summary": ""}
+        default_data = {"facts": [], "episodes": [], "tasks": [], "notes": [], "reminders": [], "session_summary": ""}
         try:
             with _db_conn() as conn:
                 _migrate_json_into_db(conn)
@@ -308,6 +315,14 @@ def _load_memory():
                 for row in conn.execute("SELECT * FROM notes ORDER BY id ASC"):
                     default_data["notes"].append({
                         "text": row["text"],
+                        "created_at": row["created_at"] or "",
+                    })
+
+                for row in conn.execute("SELECT * FROM reminders ORDER BY id ASC"):
+                    default_data["reminders"].append({
+                        "text": row["text"],
+                        "due_at": row["due_at"],
+                        "fired": bool(row["fired"]),
                         "created_at": row["created_at"] or "",
                     })
 
@@ -377,6 +392,13 @@ def _save_memory():
                     conn.execute(
                         "INSERT INTO notes (text, created_at) VALUES (?, ?)",
                         (n.get("text", ""), n.get("created_at", "")),
+                    )
+
+                conn.execute("DELETE FROM reminders")
+                for r in _memory_cache.get("reminders", []):
+                    conn.execute(
+                        "INSERT INTO reminders (text, due_at, fired, created_at) VALUES (?, ?, ?, ?)",
+                        (r.get("text", ""), r.get("due_at", ""), 1 if r.get("fired") else 0, r.get("created_at", "")),
                     )
 
                 conn.execute(
@@ -1212,3 +1234,108 @@ def delete_note(target):
             return
 
     print(f"Nexus: Couldn't find a note matching '{target}'.")
+
+
+# ==============================
+# PROACTIVE REMINDERS / ALERTS
+# ==============================
+
+def add_reminder(text, seconds_from_now=None, due_at=None):
+    """Stores a timed reminder in SQLite and prints confirmation."""
+    msg = (text or "").strip()
+    if not msg:
+        print("Nexus: Tell me what to remind you about.")
+        return None
+
+    now = datetime.now()
+    if due_at:
+        due_str = str(due_at).strip()
+    else:
+        try:
+            secs = max(1, int(seconds_from_now or 60))
+        except (TypeError, ValueError):
+            secs = 60
+        due_str = (now + timedelta(seconds=secs)).strftime("%Y-%m-%d %H:%M:%S")
+
+    with _mem_lock:
+        mem = _load_memory()
+        reminders = mem.setdefault("reminders", [])
+        item = {
+            "text": msg,
+            "due_at": due_str,
+            "fired": False,
+            "created_at": now.strftime("%Y-%m-%d %H:%M"),
+        }
+        reminders.append(item)
+        _save_memory()
+
+    record_episode(f"Set reminder: {msg} (at {due_str[11:16]})")
+    print(f"Nexus: Reminder set for {due_str[11:16]}: \"{msg}\"")
+    return item
+
+
+def show_reminders():
+    """Displays active upcoming reminders."""
+    mem = _load_memory()
+    active = [r for r in mem.get("reminders", []) if not r.get("fired")]
+    if not active:
+        print("Nexus: You have no active reminders.")
+        return
+    print("Nexus: Upcoming Reminders:")
+    for i, r in enumerate(active, 1):
+        print(f"  [{i}] {r['text']} (at {r.get('due_at', '')})")
+
+
+def delete_reminder(target):
+    """Deletes an active reminder by 1-based index, keyword, or 'all'."""
+    with _mem_lock:
+        mem = _load_memory()
+        reminders = mem.get("reminders", [])
+        active = [r for r in reminders if not r.get("fired")]
+        if not active:
+            print("Nexus: You have no active reminders to delete.")
+            return
+
+        q = (target or "").strip().lower()
+        if q in ("all", "everything"):
+            mem["reminders"] = [r for r in reminders if r.get("fired")]
+            _save_memory()
+            print("Nexus: Cleared all active reminders.")
+            return
+
+        to_remove = None
+        if q.isdigit():
+            idx = int(q) - 1
+            if 0 <= idx < len(active):
+                to_remove = active[idx]
+        else:
+            for r in active:
+                if q in r.get("text", "").lower():
+                    to_remove = r
+                    break
+
+        if to_remove is None:
+            print(f"Nexus: Couldn't find a reminder matching '{target}'.")
+            return
+
+        reminders.remove(to_remove)
+        _save_memory()
+        print(f"Nexus: Deleted reminder: \"{to_remove['text']}\".")
+
+
+def get_due_reminders():
+    """Returns due unfired reminder texts and marks them fired atomically."""
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    due_texts = []
+    with _mem_lock:
+        mem = _load_memory()
+        reminders = mem.get("reminders", [])
+        changed = False
+        for r in reminders:
+            if not r.get("fired") and r.get("due_at", "") <= now_str:
+                r["fired"] = True
+                due_texts.append(r.get("text", ""))
+                changed = True
+        if changed:
+            _save_memory()
+    return due_texts

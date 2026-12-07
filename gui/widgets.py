@@ -628,3 +628,65 @@ class FloatingUtilityPopup(QWidget):
 
     def mouseReleaseEvent(self, event):
         self._drag_pos = None
+
+
+class ReminderToast(QWidget):
+    """Gentle always-on-top notification toast for due reminders (works even when Nexus is minimized)."""
+
+    closed = Signal(object)
+
+    def __init__(self, message, auto_close_ms=12000):
+        super().__init__(None)
+        t = NEXUS_THEME
+        self.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setFixedWidth(320)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        card = QFrame()
+        card.setStyleSheet(
+            f"QFrame {{ background-color: {t['surface']}; border: 1px solid {t['status']}; border-radius: 12px; }}"
+        )
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(8)
+
+        hdr = QHBoxLayout()
+        title = QLabel("🔔  Nexus Reminder")
+        title.setStyleSheet(f"color: {t['status']}; font-size: 12px; font-weight: 700; border: none;")
+        dismiss = QPushButton("Dismiss")
+        dismiss.setProperty("class", "QuickBtn")
+        dismiss.setStyleSheet("padding: 3px 9px; font-size: 11px;")
+        dismiss.clicked.connect(self.close)
+        hdr.addWidget(title)
+        hdr.addStretch(1)
+        hdr.addWidget(dismiss)
+        lay.addLayout(hdr)
+
+        msg = QLabel(message)
+        msg.setWordWrap(True)
+        msg.setStyleSheet("color: #E2E8F0; font-size: 13px; border: none;")
+        lay.addWidget(msg)
+
+        outer.addWidget(card)
+        self.adjustSize()
+
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            self.move(avail.right() - self.width() - 18, avail.bottom() - self.height() - 18)
+
+        try:
+            import winsound
+            winsound.Beep(880, 140)
+            winsound.Beep(1100, 180)
+        except Exception:
+            pass
+
+        if auto_close_ms:
+            QTimer.singleShot(auto_close_ms, self.close)
+
+    def closeEvent(self, event):
+        self.closed.emit(self)
+        super().closeEvent(event)
